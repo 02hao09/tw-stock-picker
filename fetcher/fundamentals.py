@@ -1,0 +1,137 @@
+"""基本面：本益比/殖利率/淨值比（每日）、月營收（公開資訊觀測站，近 13 個月）、EPS 與毛利率（最新一季）。"""
+import os
+import re
+from datetime import date
+
+from common import RAW_DIR, http_get, log, num, read_json, write_json
+
+REV_DIR = os.path.join(RAW_DIR, "revenue")
+
+
+# ---------------- 本益比 / 殖利率 / 淨值比 ----------------
+def fetch_valuation(d):
+    out = {}
+    try:
+        j = http_get("https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?response=json"
+                     f"&date={d:%Y%m%d}&selectType=ALL")
+        if j.get("stat") == "OK":
+            f = j["fields"]
+            i_y, i_pe, i_pb = f.index("殖利率(%)"), f.index("本益比"), f.index("股價淨值比")
+            for row in j["data"]:
+                out[row[0].strip()] = {"pe": num(row[i_pe]), "yield": num(row[i_y]), "pb": num(row[i_pb])}
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠ 上市本益比抓取失敗：{e}")
+    try:
+        j = http_get(f"https://www.tpex.org.tw/www/zh-tw/afterTrading/peQryDate?date={d:%Y/%m/%d}&response=json")
+        t = (j.get("tables") or [{}])[0]
+        f = t.get("fields") or []
+        if f:
+            i_pe, i_y, i_pb = f.index("本益比"), f.index("殖利率(%)"), f.index("股價淨值比")
+            for row in t.get("data", []):
+                out[row[0].strip()] = {"pe": num(row[i_pe]), "yield": num(row[i_y]), "pb": num(row[i_pb])}
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠ 上櫃本益比抓取失敗：{e}")
+    for v in out.values():          # 本益比 0 代表虧損/無意義
+        if v["pe"] is not None and v["pe"] <= 0:
+            v["pe"] = None
+    return out
+
+
+# ---------------- 月營收 ----------------
+def _months_back(n):
+    t = date.today()
+    y, m = t.year, t.month
+    out = []
+    for _ in range(n):
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+        out.append((y, m))
+    return out  # 新到舊
+
+
+def _fetch_revenue_month(y, m):
+    """回傳 {code: {rev, yoy, mom}}；若該月尚未公布回傳 None。"""
+    out = {}
+    for mk in ("sii", "otc"):
+        for kind in (0, 1):  # 0 國內公司、1 國外公司（KY）
+            url = f"https://mopsov.twse.com.tw/nas/t21/{mk}/t21sc03_{y - 1911}_{m}_{kind}.html"
+            html = http_get(url, encoding="cp950", as_json=False)
+            for code, _name, rest in re.findall(
+                    r"<tr align=right><td align=center>(\w+)</td><td align=left>(.*?)</td>(.*?)</tr>", html, re.S):
+                cells = [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", rest, re.S | re.I)]
+                if len(cells) < 5:
+                    continue
+                out[code] = {"rev": num(cells[0]), "mom": num(cells[3]), "yoy": num(cells[4])}
+    return out or None
+
+
+def fetch_revenue():
+    months = _months_back(14)
+    history = {}  # (y,m) -> data
+    for i, (y, m) in enumerate(months):
+        path = os.path.join(REV_DIR, f"{y}{m:02d}.json")
+        cached = read_json(path)
+        # 最近兩個月可能還在陸續公布，每次重抓；更早的用快取
+        if cached and i >= 2:
+            history[(y, m)] = cached
+            continue
+        try:
+            data = _fetch_revenue_month(y, m)
+        except Exception as e:  # noqa: BLE001
+            log(f"⚠ 月營收 {y}/{m} 抓取失敗：{e}")
+            data = cached
+        if data:
+            write_json(path, data)
+            history[(y, m)] = data
+    if not history:
+        return {}
+    ordered = sorted(history.keys(), reverse=True)  # 新到舊
+    out = {}
+    codes = set().union(*[set(v.keys()) for v in history.values()])
+    for code in codes:
+        latest = next((k for k in ordered if code in history[k]), None)
+        if latest is None:
+            continue
+        cur = history[latest][code]
+        streak = 0
+        for k in ordered[ordered.index(latest):]:
+            v = history[k].get(code)
+            if v and v["yoy"] is not None and v["yoy"] > 0:
+                streak += 1
+            else:
+                break
+        out[code] = {
+            "rev_month": f"{latest[0]}/{latest[1]:02d}",
+            "rev_yoy": cur["yoy"],
+            "rev_mom": cur["mom"],
+            "rev_yoy_streak": streak,
+        }
+    log(f"月營收：{len(out)} 檔，最新月份 {ordered[0][0]}/{ordered[0][1]:02d}")
+    return out
+
+
+# ---------------- EPS / 毛利率（最新一季） ----------------
+def fetch_eps_margin():
+    out = {}
+
+    def put(code, **kw):
+        out.setdefault(code, {}).update({k: v for k, v in kw.items() if v is not None})
+
+    try:
+        for r in http_get("https://openapi.twse.com.tw/v1/opendata/t187ap14_L"):
+            put(r["公司代號"], eps=num(r.get("基本每股盈餘(元)")), eps_q=f'{r.get("年度")}Q{r.get("季別")}')
+        for r in http_get("https://openapi.twse.com.tw/v1/opendata/t187ap17_L"):
+            put(r["公司代號"], gm=num(r.get("毛利率(%)(營業毛利)/(營業收入)")),
+                opm=num(r.get("營業利益率(%)(營業利益)/(營業收入)")))
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠ 上市 EPS/毛利率抓取失敗：{e}")
+    try:
+        for r in http_get("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O"):
+            put(r["SecuritiesCompanyCode"], eps=num(r.get("基本每股盈餘")), eps_q=f'{r.get("Year")}Q{r.get("季別")}')
+        for r in http_get("https://www.tpex.org.tw/openapi/v1/mopsfin_187ap17_O"):
+            put(r["SecuritiesCompanyCode"], gm=num(r.get("毛利率")), opm=num(r.get("營業利益率")))
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠ 上櫃 EPS/毛利率抓取失敗：{e}")
+    log(f"EPS/毛利率：{len(out)} 檔")
+    return out

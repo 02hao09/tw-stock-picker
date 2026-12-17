@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股選股系統｜日出日落 × 資金流向</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">📈 台股選股系統 <small>日出日落 × 資金流向 × 補漲雷達</small></div>
+  <div id="meta" class="meta"></div>
+</header>
+
+<nav id="tabs">
+  <button data-tab="groups" class="active">🔥 資金流向族群</button>
+  <button data-tab="rec">🚀 補漲推薦</button>
+  <button data-tab="screen">🔎 全市場篩選</button>
+  <button data-tab="watch">⭐ 自選股</button>
+  <button data-tab="help">❔ 說明</button>
+</nav>
+
+<main>
+  <!-- 族群 -->
+  <section id="tab-groups" class="tab active">
+    <div class="panel">
+      <h3>族群熱度權重 <small>（近 3 個交易日，依各項在所有族群中的百分位加權）</small></h3>
+      <div class="sliders">
+        <label>法人買超 <input type="range" min="0" max="100" data-w="w_inst"><b></b></label>
+        <label>平均漲幅 <input type="range" min="0" max="100" data-w="w_ret"><b></b></label>
+        <label>量能放大 <input type="range" min="0" max="100" data-w="w_vol"><b></b></label>
+        <label>上漲家數比 <input type="range" min="0" max="100" data-w="w_up"><b></b></label>
+        <label>族群類型
+          <select id="g-type"><option value="">全部</option><option value="概念">概念股</option><option value="產業">官方產業</option></select>
+        </label>
+        <button id="w-reset" class="ghost">恢復預設</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table id="t-groups"></table></div>
+  </section>
+
+  <!-- 推薦 -->
+  <section id="tab-rec" class="tab">
+    <div class="panel">
+      <h3>補漲推薦條件 <small>從熱門族群中找出「還沒漲」且技術面轉強的個股</small></h3>
+      <div class="form-grid">
+        <label>熱門族群取前 <input type="number" data-p="top_groups" min="1" max="30"> 名</label>
+        <label>落後族群平均至少 <input type="number" data-p="lag_gap" step="0.5"> %</label>
+        <label>20日均量 ≥ <input type="number" data-p="min_vol" step="100"> 張</label>
+        <label>技術面至少符合 <input type="number" data-p="min_tech" min="0" max="5"> 項</label>
+        <label>RSI(日) 介於 <input type="number" data-p="rsi_lo" class="s"> ~ <input type="number" data-p="rsi_hi" class="s"></label>
+        <label><input type="checkbox" data-p="fund_filter"> 排除地雷（營收年增&gt;0 且 EPS&gt;0）</label>
+        <label>顯示前 <input type="number" data-p="top_n" min="5" max="100"> 檔</label>
+        <button id="p-reset" class="ghost">恢復預設</button>
+      </div>
+      <p class="hint">技術面 5 項：①日級別 3 根內翻日出 ②週級別多方 ③RSI 在區間內 ④MACD 柱狀體翻正或縮腳 ⑤股價在布林中軌附近或剛站上中軌。
+        分數 = 族群熱度×0.3 + 技術項數×10 + 籌碼項數×8（法人3日買超、投信剛開始買）+ 新聞偏多 5 + 營收連 3 月年增 5。</p>
+    </div>
+    <div class="table-wrap"><table id="t-rec"></table></div>
+    <div class="panel" id="backtest"></div>
+  </section>
+
+  <!-- 篩選 -->
+  <section id="tab-screen" class="tab">
+    <div class="panel filters">
+      <div class="fgroup">
+        <h4>📊 基本面</h4>
+        <label>月營收年增 ≥ <input type="number" data-f="rev_yoy_min" placeholder="%"></label>
+        <label>營收連續年增 ≥ <input type="number" data-f="rev_streak_min" placeholder="月"></label>
+        <label>本益比 ≤ <input type="number" data-f="pe_max"></label>
+        <label>殖利率 ≥ <input type="number" data-f="yield_min" placeholder="%"></label>
+        <label>股價淨值比 ≤ <input type="number" data-f="pb_max"></label>
+        <label>毛利率 ≥ <input type="number" data-f="gm_min" placeholder="%"></label>
+        <label><input type="checkbox" data-f="eps_pos"> EPS &gt; 0</label>
+      </div>
+      <div class="fgroup">
+        <h4>📈 技術面</h4>
+        <label>日級別 <select data-f="sun_d"></select></label>
+        <label>週級別 <select data-f="sun_w"></select></label>
+        <label>月級別 <select data-f="sun_m"></select></label>
+        <label><input type="checkbox" data-f="resonance"> 日週月三週期共振多方</label>
+        <label>RSI(日) <input type="number" data-f="rsi_min" class="s"> ~ <input type="number" data-f="rsi_max" class="s"></label>
+        <label>MACD(日) <select data-f="macd">
+          <option value="">不限</option><option value="golden">黃金交叉</option><option value="turn">柱狀翻正或縮腳</option>
+          <option value="above0">DIF &gt; 0</option><option value="hist_pos">柱狀體 &gt; 0</option></select></label>
+        <label>布林(日) <select data-f="boll">
+          <option value="">不限</option><option value="突破上軌">突破上軌</option><option value="中軌之上">中軌之上</option>
+          <option value="中軌之下">中軌之下</option><option value="跌破下軌">跌破下軌</option><option value="near_mid">中軌附近(%b 0.4~0.6)</option></select></label>
+        <label><input type="checkbox" data-f="above_ma20"> 站上月線(20MA)</label>
+        <label><input type="checkbox" data-f="above_ma60"> 站上季線(60MA)</label>
+      </div>
+      <div class="fgroup">
+        <h4>💰 籌碼面</h4>
+        <label><input type="checkbox" data-f="inst_buy"> 法人 3 日合計買超</label>
+        <label>外資連買 ≥ <input type="number" data-f="f_streak_min" placeholder="日"></label>
+        <label>投信連買 ≥ <input type="number" data-f="t_streak_min" placeholder="日"></label>
+        <label>投信 3 日買超 ≥ <input type="number" data-f="t3_min" placeholder="張"></label>
+      </div>
+      <div class="fgroup">
+        <h4>📰 消息面</h4>
+        <label>新聞分數 ≥ <input type="number" data-f="news_min"></label>
+        <label><input type="checkbox" data-f="has_news"> 近 3 日有新聞</label>
+      </div>
+      <div class="fgroup">
+        <h4>⚙ 其他</h4>
+        <label>搜尋 <input type="text" data-f="q" placeholder="代號或名稱"></label>
+        <label>市場 <select data-f="market"><option value="">全部</option><option>上市</option><option>上櫃</option></select></label>
+        <label>族群 <select data-f="group"><option value="">全部</option></select></label>
+        <label>20日均量 ≥ <input type="number" data-f="vol_min" placeholder="張"></label>
+        <label>3日漲幅 <input type="number" data-f="ret3_min" class="s"> ~ <input type="number" data-f="ret3_max" class="s"> %</label>
+        <button id="f-reset" class="ghost">清除條件</button>
+      </div>
+    </div>
+    <div class="result-bar"><span id="screen-count"></span></div>
+    <div class="table-wrap"><table id="t-screen"></table></div>
+    <div class="pager" id="screen-pager"></div>
+  </section>
+
+  <!-- 自選 -->
+  <section id="tab-watch" class="tab">
+    <div class="table-wrap"><table id="t-watch"></table></div>
+    <p class="hint">在個股詳情中按 ☆ 加入自選股（存在這台電腦的瀏覽器中）。</p>
+  </section>
+
+  <section id="tab-help" class="tab">
+    <div class="panel help" id="help"></div>
+  </section>
+</main>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <button class="close" id="modal-close">✕</button>
+    <div id="detail"></div>
+  </div>
+</div>
+
+<footer>僅供研究參考，不構成投資建議。資料來源：臺灣證券交易所、證券櫃檯買賣中心、公開資訊觀測站、鉅亨網。</footer>
+
+<script src="vendor/lightweight-charts.js"></script>
+<script src="data/out/data.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

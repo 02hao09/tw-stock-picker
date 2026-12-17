@@ -1,0 +1,212 @@
+"""技術指標（以 pandas 面板計算：列=日期、欄=股票代號，一次算完全市場）。
+
+日出日落（依蔡正華分析師公開說法整理）：
+  日出：收盤價站上前一根 K 線的最高價 → 空翻多
+  日落：收盤價跌破前一根 K 線的最低價 → 多翻空
+  狀態延續到出現反向訊號為止。
+  週、月級別：用週 K、月 K 比較；當週/當月尚未結束時，以「到目前為止」的 K 棒判斷（暫定）。
+"""
+import numpy as np
+import pandas as pd
+
+RSI_N = 14
+MACD_FAST, MACD_SLOW, MACD_SIG = 12, 26, 9
+BB_N, BB_K = 20, 2
+STAMINA_BARS = 3
+
+MIN_BARS = {"rsi": RSI_N + 1, "macd": MACD_SLOW + MACD_SIG, "boll": BB_N, "sun": 2}
+
+
+# ---------------- 基本指標 ----------------
+def rsi(c):
+    d = c.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / RSI_N, adjust=False, min_periods=RSI_N).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / RSI_N, adjust=False, min_periods=RSI_N).mean()
+    rs = up / dn.replace(0, np.nan)
+    out = 100 - 100 / (1 + rs)
+    return out.where(~((dn == 0) & (up > 0)), 100.0)
+
+
+def macd(c):
+    ema_f = c.ewm(span=MACD_FAST, adjust=False, min_periods=MACD_FAST).mean()
+    ema_s = c.ewm(span=MACD_SLOW, adjust=False, min_periods=MACD_SLOW).mean()
+    dif = ema_f - ema_s
+    dea = dif.ewm(span=MACD_SIG, adjust=False, min_periods=MACD_SIG).mean()
+    return dif, dea, dif - dea
+
+
+def boll(c):
+    mid = c.rolling(BB_N, min_periods=BB_N).mean()
+    sd = c.rolling(BB_N, min_periods=BB_N).std(ddof=0)
+    up, lo = mid + BB_K * sd, mid - BB_K * sd
+    pctb = (c - lo) / (up - lo).replace(0, np.nan)
+    return mid, up, lo, pctb
+
+
+# ---------------- 日出日落 ----------------
+def sun_signal(h, l, c):
+    """+1 日出、-1 日落、0 無訊號。"""
+    ph, pl = h.shift(1), l.shift(1)
+    sig = np.where(c > ph, 1, np.where(c < pl, -1, 0))
+    return pd.DataFrame(sig, index=c.index, columns=c.columns).where(ph.notna(), 0)
+
+
+def sun_state(sig):
+    return sig.replace(0, np.nan).ffill().fillna(0)
+
+
+def sun_flip(sig, state):
+    """真正的翻轉點：空方(或無狀態)→日出、多方(或無狀態)→日落。多方中再出現的『日出』只是延續，不算翻轉。"""
+    prev = state.shift(1).fillna(0)
+    return sig.where((sig != 0) & (sig != prev), 0)
+
+
+def bars_since_signal(sig):
+    pos = pd.DataFrame(np.arange(len(sig))[:, None].repeat(sig.shape[1], 1), index=sig.index, columns=sig.columns)
+    last = pos.where(sig != 0).ffill()
+    return pos - last
+
+
+def period_keys(index, freq):
+    idx = pd.DatetimeIndex(index)
+    if freq == "W":
+        iso = idx.isocalendar()
+        return pd.Series((iso.year * 100 + iso.week).values, index=index)
+    return pd.Series(idx.year * 100 + idx.month, index=index)
+
+
+def resample(o, h, l, c, v, freq):
+    """日 K 面板 → 週/月 K 面板（最後一根可能未完成）。索引為該期最後一個交易日。"""
+    key = period_keys(c.index, freq)
+    g = lambda df: df.groupby(key.values)  # noqa: E731
+    last_date = pd.Series(c.index, index=c.index).groupby(key.values).last()
+    out = {
+        "o": g(o).first(), "h": g(h).max(), "l": g(l).min(), "c": g(c).last(), "v": g(v).sum(min_count=1),
+    }
+    for k in out:
+        out[k].index = pd.DatetimeIndex(last_date.values)
+    return out, key
+
+
+def asof_period_state(h, l, c, freq):
+    """每個交易日當下的週/月級別日出日落狀態（用『到今天為止』的當期 K 棒與上一期比較）。
+
+    回傳 (state, sig_today)：state 為當日狀態，sig_today 為當日當期 K 棒是否構成日出(+1)/日落(-1)。
+    """
+    key = period_keys(c.index, freq)
+    kv = key.values
+    ph = h.groupby(kv).max()
+    pl = l.groupby(kv).min()
+    pc = c.groupby(kv).last()
+    psig = sun_signal(ph, pl, pc)
+    pstate = sun_state(psig)
+    prev_h = ph.shift(1).reindex(kv)
+    prev_l = pl.shift(1).reindex(kv)
+    prev_state = pstate.shift(1).reindex(kv).fillna(0)
+    for df in (prev_h, prev_l, prev_state):
+        df.index = c.index
+    sig = pd.DataFrame(np.where(c > prev_h, 1, np.where(c < prev_l, -1, 0)), index=c.index, columns=c.columns)
+    state = sig.where(sig != 0, prev_state)
+    return state, sig
+
+
+def stamina(h, l, c, sig, flip, col):
+    """最近一次翻轉的續航力：翻轉後 3 根內沒有反向訊號，且收盤沒回到翻轉 K 棒的另一端。"""
+    s = sig[col].values
+    nz = np.nonzero(flip[col].values)[0]
+    if len(nz) == 0:
+        return None
+    i = nz[-1]
+    after = slice(i + 1, min(i + 1 + STAMINA_BARS, len(s)))
+    cc = c[col].values[after]
+    if s[i] == 1:
+        failed = (s[after] == -1).any() or (cc < l[col].values[i]).any()
+    else:
+        failed = (s[after] == 1).any() or (cc > h[col].values[i]).any()
+    if failed:
+        return "失敗"
+    return "確認" if len(cc) >= STAMINA_BARS else "觀察中"
+
+
+# ---------------- 單一週期的全市場摘要 ----------------
+def timeframe_summary(h, l, c):
+    """回傳 dict(code -> 摘要)，用各面板最後一列。
+
+    週/月面板的最後一根是「到今天為止」的暫定 K 棒，因此最後一列的日出日落即為當下的暫定狀態。
+    """
+    sig = sun_signal(h, l, c)
+    state = sun_state(sig)
+    flip = sun_flip(sig, state)
+    since = bars_since_signal(flip)
+    r = rsi(c)
+    dif, dea, hist = macd(c)
+    mid, up, lo, pctb = boll(c)
+    above = c > mid
+    mid_cross = (above & (~above.shift(1, fill_value=False) | ~above.shift(2, fill_value=False)
+                          | ~above.shift(3, fill_value=False))).iloc[-1]
+    nbars = c.notna().sum()
+
+    last_state, last_sig = state.iloc[-1], flip.iloc[-1]
+
+    def last(df, n=1):
+        return df.iloc[-n] if len(df) >= n else pd.Series(np.nan, index=df.columns)
+
+    L = {k: last(x) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist, mid=mid, up=up, lo=lo, pctb=pctb, c=c).items()}
+    P = {k: last(x, 2) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist).items()}
+    since_last = since.iloc[-1]
+    sig_dates = sig.index
+
+    out = {}
+    for code in c.columns:
+        n = int(nbars[code])
+        if n == 0 or pd.isna(L["c"][code]):
+            continue
+        insufficient = [k for k, m in MIN_BARS.items() if n < m]
+        st = int(last_state[code])
+        sg = int(last_sig[code])
+        bs = since_last[code]
+        sig_idx = None if pd.isna(bs) else len(sig_dates) - 1 - int(bs)
+
+        cross = None
+        if not any(pd.isna(x) for x in (L["dif"][code], L["dea"][code], P["dif"][code], P["dea"][code])):
+            if P["dif"][code] <= P["dea"][code] and L["dif"][code] > L["dea"][code]:
+                cross = "黃金交叉"
+            elif P["dif"][code] >= P["dea"][code] and L["dif"][code] < L["dea"][code]:
+                cross = "死亡交叉"
+
+        cl, md, u, lw = L["c"][code], L["mid"][code], L["up"][code], L["lo"][code]
+        if pd.isna(md):
+            bpos = None
+        elif cl > u:
+            bpos = "突破上軌"
+        elif cl >= md:
+            bpos = "中軌之上"
+        elif cl >= lw:
+            bpos = "中軌之下"
+        else:
+            bpos = "跌破下軌"
+
+        out[code] = {
+            "state": st,
+            "sig": sg,
+            "since": None if pd.isna(bs) else int(bs),
+            "sig_date": None if sig_idx is None else sig_dates[sig_idx].strftime("%Y-%m-%d"),
+            "sig_type": None if sig_idx is None else int(flip[code].iloc[sig_idx]),
+            "stamina": stamina(h, l, c, sig, flip, code),
+            "rsi": _r(L["r"][code]), "rsi_prev": _r(P["r"][code]),
+            "dif": _r(L["dif"][code], 3), "dea": _r(L["dea"][code], 3),
+            "hist": _r(L["hist"][code], 3), "hist_prev": _r(P["hist"][code], 3),
+            "cross": cross,
+            "bb_mid": _r(md), "bb_up": _r(u), "bb_lo": _r(lw), "pctb": _r(L["pctb"][code], 3),
+            "bpos": bpos,
+            "mid_cross": bool(mid_cross[code]),
+            "bars": n,
+            "insufficient": insufficient,
+        }
+    return out
+
+
+def _r(x, nd=2):
+    if x is None or pd.isna(x):
+        return None
+    return round(float(x), nd)

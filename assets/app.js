@@ -1,0 +1,565 @@
+/* 台股選股系統前端。資料由 fetcher/main.py 產生的 data/out/data.js 提供（window.DATA）。
+ * ⚠ computeHeat / recommend 的規則必須與 fetcher/strategy.py 保持一致（回測用 Python 版）。
+ */
+(function () {
+  "use strict";
+  const D = window.DATA;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+  if (!D) {
+    document.querySelector("main").innerHTML =
+      '<div class="panel empty">找不到資料。請先雙擊 <b>update.bat</b> 執行資料更新（第一次約需 40 分鐘），完成後重新整理此頁。</div>';
+    return;
+  }
+
+  // ---------------- 設定（存在 localStorage） ----------------
+  const DEFAULTS = {
+    w_inst: 35, w_ret: 25, w_vol: 25, w_up: 15,
+    top_groups: 5, lag_gap: 2, min_vol: 500, min_tech: 2, rsi_lo: 40, rsi_hi: 60, top_n: 20, fund_filter: true,
+  };
+  const LS_KEY = "twpicker.settings.v1", LS_WATCH = "twpicker.watch.v1";
+  const P = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(LS_KEY) || "{}"));
+  const save = () => localStorage.setItem(LS_KEY, JSON.stringify(P));
+  let watch = JSON.parse(localStorage.getItem(LS_WATCH) || "[]");
+  const saveWatch = () => localStorage.setItem(LS_WATCH, JSON.stringify(watch));
+
+  const S = D.stocks;
+  const byCode = Object.fromEntries(S.map((s) => [s.code, s]));
+  const G = D.groups;
+  const byGroup = Object.fromEntries(G.map((g) => [g.id, g]));
+
+  // ---------------- 小工具 ----------------
+  const isNum = (x) => typeof x === "number" && isFinite(x);
+  const fmt = (x, d = 2) => (isNum(x) ? x.toLocaleString("zh-TW", { minimumFractionDigits: d, maximumFractionDigits: d }) : "–");
+  const pct = (x, d = 2) => (isNum(x) ? `<span class="${x > 0 ? "up" : x < 0 ? "down" : ""}">${x > 0 ? "+" : ""}${fmt(x, d)}%</span>` : "–");
+  const sgn = (x, d = 0) => (isNum(x) ? `<span class="${x > 0 ? "up" : x < 0 ? "down" : ""}">${x > 0 ? "+" : ""}${fmt(x, d)}</span>` : "–");
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const gname = (id) => id.split(":")[1];
+
+  function pctRank(vals) {
+    // 與 numpy argsort().argsort() 相同：NaN 視為最低
+    const arr = vals.map((v, i) => [isNum(v) ? v : -Infinity, i]).sort((a, b) => a[0] - b[0]);
+    const out = new Array(vals.length);
+    const n = Math.max(vals.length - 1, 1);
+    arr.forEach(([, i], r) => (out[i] = (r / n) * 100));
+    return out;
+  }
+
+  // ---------------- 族群熱度 ----------------
+  function computeHeat() {
+    const inst = pctRank(G.map((g) => g.i3_amt ?? 0));
+    const ret = pctRank(G.map((g) => g.ret3));
+    const vol = pctRank(G.map((g) => g.vol_ratio));
+    const up = pctRank(G.map((g) => g.up_ratio));
+    const ws = P.w_inst + P.w_ret + P.w_vol + P.w_up || 1;
+    G.forEach((g, i) => {
+      g.heat = (inst[i] * P.w_inst + ret[i] * P.w_ret + vol[i] * P.w_vol + up[i] * P.w_up) / ws;
+    });
+    return [...G].sort((a, b) => b.heat - a.heat);
+  }
+
+  // ---------------- 技術燈號判斷 ----------------
+  const T = (s, k) => (s.tf && s.tf[k]) || null;
+  function techChecks(s) {
+    const d = T(s, "d") || {}, w = T(s, "w") || {};
+    const t1 = d.state === 1 && isNum(d.since) && d.since <= 2;
+    const t2 = w.state === 1;
+    const t3 = isNum(d.rsi) && d.rsi >= P.rsi_lo && d.rsi <= P.rsi_hi;
+    const t4 = isNum(d.hist) && isNum(d.hist_prev) && ((d.hist_prev <= 0 && d.hist > 0) || (d.hist < 0 && d.hist > d.hist_prev));
+    const crossedMid = d.bpos === "中軌之上" || d.bpos === "突破上軌" ? recentlyCrossedMid(s) : false;
+    const t5 = (isNum(d.pctb) && d.pctb >= 0.45 && d.pctb <= 0.65) || crossedMid;
+    return [
+      [t1, `日級別${d.since === 0 ? "今日" : d.since + "日前"}翻日出`],
+      [t2, "週級別多方"],
+      [t3, `RSI ${fmt(d.rsi, 0)} 未過熱`],
+      [t4, d.hist_prev <= 0 && d.hist > 0 ? "MACD 柱翻正" : "MACD 柱縮腳"],
+      [t5, crossedMid ? "剛站上布林中軌" : "布林中軌附近"],
+    ];
+  }
+  // 「3 日內由中軌下方站上」：K 線檔才有逐日資料，這裡用 Python 提供的 mid_cross 欄位（若有）
+  function recentlyCrossedMid(s) {
+    return !!(s.tf && s.tf.d && s.tf.d.mid_cross);
+  }
+
+  // ---------------- 補漲推薦 ----------------
+  function recommend(sortedGroups) {
+    const top = sortedGroups.slice(0, P.top_groups);
+    const rank = Object.fromEntries(top.map((g, i) => [g.id, i]));
+    const out = [];
+    for (const s of S) {
+      const mine = s.groups.filter((g) => g in rank).sort((a, b) => byGroup[b].heat - byGroup[a].heat);
+      if (!mine.length || !isNum(s.ret3)) continue;
+      const lead = byGroup[mine[0]];
+      if (!(s.ret3 <= lead.ret3 - P.lag_gap)) continue;
+      if (!(s.avgvol20 >= P.min_vol)) continue;
+      if (P.fund_filter && !((s.rev_yoy ?? -1) > 0 && (s.eps ?? -1) > 0)) continue;
+      const tech = techChecks(s);
+      const techN = tech.filter((t) => t[0]).length;
+      if (techN < P.min_tech) continue;
+      const c1 = (s.i3_amt ?? 0) > 0;
+      const c2 = s.t_streak >= 1 && s.t_streak <= 3;
+      const newsPos = (s.news_score ?? 0) > 0;
+      const revStreak = (s.rev_yoy_streak ?? 0) >= 3;
+      const score = lead.heat * 0.3 + techN * 10 + (c1 + c2) * 8 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0);
+      const reasons = [`<span class="tag hot">${esc(lead.name)} 熱度 ${fmt(lead.heat, 0)}</span>`,
+        `<span class="tag hot">落後族群 ${fmt(lead.ret3 - s.ret3, 1)}%</span>`];
+      tech.filter((t) => t[0]).forEach((t) => reasons.push(`<span class="tag tech">${t[1]}</span>`));
+      if (c1) reasons.push(`<span class="tag chip">法人3日買超 ${fmt(s.i3_amt, 2)}億</span>`);
+      if (c2) reasons.push(`<span class="tag chip">投信連買 ${s.t_streak} 日</span>`);
+      if (newsPos) reasons.push(`<span class="tag news">新聞偏多 +${s.news_score}</span>`);
+      if (revStreak) reasons.push(`<span class="tag fund">營收連 ${streakTxt(s.rev_yoy_streak)} 月年增</span>`);
+      out.push({ s, lead, score, techN, reasons });
+    }
+    out.sort((a, b) => b.score - a.score);
+    return out.slice(0, P.top_n);
+  }
+
+  // ---------------- 顯示元件 ----------------
+  function sunCell(tf, key) {
+    if (!tf) return '<span class="muted">–</span>';
+    if (tf.insufficient && tf.insufficient.includes("sun")) return '<span class="muted">資料不足</span>';
+    const prov = key !== "d" && D.meta.provisional[key] ? "*" : "";
+    if (tf.state === 1) return `<span class="sun bull ${tf.sig === 1 ? "fresh" : ""}">☀${tf.sig === 1 ? "剛日出" : "多方"}${prov}</span>`;
+    if (tf.state === -1) return `<span class="sun bear ${tf.sig === -1 ? "fresh" : ""}">🌙${tf.sig === -1 ? "剛日落" : "空方"}${prov}</span>`;
+    return '<span class="muted">–</span>';
+  }
+  const stockLink = (s) => `<a href="#" class="open" data-code="${s.code}" style="color:inherit;text-decoration:none"><b>${s.code}</b> ${esc(s.name)}</a>`;
+
+  // 通用排序表格
+  function renderTable(el, cols, rows, opts = {}) {
+    const st = el._sort || { k: opts.sortKey, dir: opts.sortDir || -1 };
+    el._sort = st;
+    let data = rows;
+    const col = cols.find((c) => c.k === st.k);
+    if (col && col.v) {
+      data = [...rows].sort((a, b) => {
+        const x = col.v(a), y = col.v(b);
+        if (!isNum(x) && !isNum(y)) return String(x ?? "").localeCompare(String(y ?? "")) * st.dir;
+        return ((isNum(x) ? x : -Infinity) - (isNum(y) ? y : -Infinity)) * st.dir;
+      });
+    }
+    const page = opts.page ?? null;
+    const view = page !== null ? data.slice(page * opts.pageSize, (page + 1) * opts.pageSize) : data;
+    el.innerHTML =
+      `<thead><tr>${cols.map((c) => `<th class="${c.v ? "" : "nosort"} ${c.l ? "l" : ""}" data-k="${c.k}" title="${esc(c.tip || "")}">${c.t}${st.k === c.k ? (st.dir < 0 ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead>` +
+      `<tbody>${view.length ? view.map((r) => `<tr class="click" data-code="${r.code || (r.s && r.s.code) || ""}" data-gid="${r.id || ""}">${cols.map((c) => `<td class="${c.l ? "l" : ""}">${c.r(r)}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${cols.length}" class="empty">沒有符合條件的資料</td></tr>`}</tbody>`;
+    $$("th", el).forEach((th) =>
+      th.addEventListener("click", () => {
+        const k = th.dataset.k;
+        const c = cols.find((x) => x.k === k);
+        if (!c || !c.v) return;
+        st.dir = st.k === k ? -st.dir : -1;
+        st.k = k;
+        opts.rerender ? opts.rerender() : renderTable(el, cols, rows, opts);
+      })
+    );
+    return data;
+  }
+
+  // ---------------- 族群頁 ----------------
+  function renderGroups() {
+    const sorted = computeHeat();
+    const type = $("#g-type").value;
+    const rows = sorted.filter((g) => !type || g.type === type);
+    const lead = (g) => g.members.slice(0, 4).map((c) => byCode[c]).filter(Boolean)
+      .map((s) => `<a href="#" class="open" data-code="${s.code}" style="color:inherit">${esc(s.name)}</a> ${pct(s.ret3, 1)}`).join("　");
+    const cols = [
+      { k: "rank", t: "#", r: (g) => sorted.indexOf(g) + 1 },
+      { k: "name", t: "族群", l: 1, v: (g) => g.name, r: (g) => `<b>${esc(g.name)}</b> <span class="muted">${g.type}·${g.n}檔</span>` },
+      { k: "heat", t: "熱度", v: (g) => g.heat, r: (g) => `<span class="heatbar" style="width:${g.heat * 0.6}px"></span>${fmt(g.heat, 0)}` },
+      { k: "ret3", t: "3日均漲", v: (g) => g.ret3, r: (g) => pct(g.ret3) },
+      { k: "up", t: "上漲家數比", v: (g) => g.up_ratio, r: (g) => fmt(g.up_ratio * 100, 0) + "%" },
+      { k: "vol", t: "量能倍數", tip: "近3日成交金額 ÷ 前20日均額×3", v: (g) => g.vol_ratio, r: (g) => fmt(g.vol_ratio) + "x" },
+      { k: "inst", t: "法人3日(億)", v: (g) => g.i3_amt, r: (g) => sgn(g.i3_amt, 2) },
+      { k: "f", t: "外資", v: (g) => g.f3_amt, r: (g) => sgn(g.f3_amt, 2) },
+      { k: "t", t: "投信", v: (g) => g.t3_amt, r: (g) => sgn(g.t3_amt, 2) },
+      { k: "d", t: "自營", v: (g) => g.d3_amt, r: (g) => sgn(g.d3_amt, 2) },
+      { k: "tb", t: "投信連買家數", tip: "族群內投信連買≥2日的個股數", v: (g) => g.trust_buyers, r: (g) => (g.trust_buyers ? `<span class="tag chip">${g.trust_buyers}</span>` : "–") },
+      { k: "lead", t: "領漲股（3日漲幅）", l: 1, r: lead },
+    ];
+    const el = $("#t-groups");
+    renderTable(el, cols, rows, { sortKey: "heat", rerender: renderGroups });
+    $$("tbody tr", el).forEach((tr) =>
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest(".open")) return;
+        $('[data-f="group"]').value = tr.dataset.gid;
+        switchTab("screen");
+        renderScreen();
+      })
+    );
+  }
+
+  // ---------------- 推薦頁 ----------------
+  function renderRec() {
+    const sorted = computeHeat();
+    const rows = recommend(sorted);
+    const cols = [
+      { k: "i", t: "#", r: (r) => rows.indexOf(r) + 1 },
+      { k: "code", t: "股票", l: 1, v: (r) => r.s.code, r: (r) => stockLink(r.s) },
+      { k: "score", t: "分數", v: (r) => r.score, r: (r) => `<b>${fmt(r.score, 1)}</b>` },
+      { k: "close", t: "收盤", v: (r) => r.s.close, r: (r) => fmt(r.s.close) },
+      { k: "ret3", t: "3日漲幅", v: (r) => r.s.ret3, r: (r) => pct(r.s.ret3) },
+      { k: "lead", t: "帶動族群(3日)", l: 1, r: (r) => `${esc(r.lead.name)} ${pct(r.lead.ret3, 1)}` },
+      { k: "d", t: "日", r: (r) => sunCell(T(r.s, "d"), "d") },
+      { k: "w", t: "週", r: (r) => sunCell(T(r.s, "w"), "w") },
+      { k: "m", t: "月", r: (r) => sunCell(T(r.s, "m"), "m") },
+      { k: "why", t: "推薦理由", l: 1, r: (r) => r.reasons.join("") },
+    ];
+    renderTable($("#t-rec"), cols, rows, { sortKey: "score", rerender: renderRec });
+    renderBacktest();
+  }
+
+  function renderBacktest() {
+    const bt = D.backtest;
+    const el = $("#backtest");
+    if (!bt || !bt.summary) {
+      el.innerHTML = "<h3>回測</h3><p class='hint'>法人歷史資料不足，暫無回測。</p>";
+      return;
+    }
+    const card = (hz) => {
+      const s = bt.summary[hz];
+      return `<div class="bt-card"><div class="muted">推薦後 ${hz} 日</div>
+        <div class="big">${pct(s.avg)}</div>
+        <div>勝率 <b>${fmt(s.win_rate, 1)}%</b>　中位數 ${pct(s.median)}</div>
+        <div class="muted">同期全市場平均 ${pct(s.bench_avg)}　樣本 ${s.trades} 筆</div></div>`;
+    };
+    el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>${bt.from} ~ ${bt.to}，共 ${bt.days} 個交易日</small></h3>
+      <div class="bt-cards">${card("5")}${card("10")}</div>
+      <p class="hint">${esc(bt.note)} 上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p>`;
+  }
+
+  // ---------------- 篩選頁 ----------------
+  const SUN_OPTS = [["", "不限"], ["bull", "☀ 多方"], ["bear", "🌙 空方"], ["fresh_bull", "☀ 剛翻日出(3根內)"], ["fresh_bear", "🌙 剛翻日落(3根內)"], ["stamina", "☀ 日出且續航確認"]];
+  $$('select[data-f^="sun_"]').forEach((sel) => (sel.innerHTML = SUN_OPTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")));
+  $('[data-f="group"]').innerHTML += [...G].sort((a, b) => a.id.localeCompare(b.id, "zh-Hant"))
+    .map((g) => `<option value="${esc(g.id)}">${g.type === "概念" ? "★" : ""}${esc(g.name)}（${g.n}）</option>`).join("");
+
+  function readFilters() {
+    const f = {};
+    $$("[data-f]").forEach((el) => {
+      const k = el.dataset.f;
+      if (el.type === "checkbox") f[k] = el.checked;
+      else if (el.type === "number") f[k] = el.value === "" ? null : Number(el.value);
+      else f[k] = el.value.trim();
+    });
+    return f;
+  }
+  function sunMatch(tf, mode) {
+    if (!mode) return true;
+    if (!tf) return false;
+    if (mode === "bull") return tf.state === 1;
+    if (mode === "bear") return tf.state === -1;
+    if (mode === "fresh_bull") return tf.state === 1 && tf.since !== null && tf.since <= 2;
+    if (mode === "fresh_bear") return tf.state === -1 && tf.since !== null && tf.since <= 2;
+    if (mode === "stamina") return tf.state === 1 && tf.stamina === "確認";
+    return true;
+  }
+  const ge = (x, m) => m === null || (isNum(x) && x >= m);
+  const le = (x, m) => m === null || (isNum(x) && x <= m);
+  function applyFilters(f) {
+    const q = f.q.toLowerCase();
+    return S.filter((s) => {
+      const d = T(s, "d") || {};
+      if (q && !(s.code.includes(q) || s.name.toLowerCase().includes(q))) return false;
+      if (f.market && s.market !== f.market) return false;
+      if (f.group && !s.groups.includes(f.group)) return false;
+      if (!ge(s.avgvol20, f.vol_min) || !ge(s.ret3, f.ret3_min) || !le(s.ret3, f.ret3_max)) return false;
+      if (!ge(s.rev_yoy, f.rev_yoy_min) || !ge(s.rev_yoy_streak, f.rev_streak_min)) return false;
+      if (!le(s.pe, f.pe_max) || !ge(s.yield, f.yield_min) || !le(s.pb, f.pb_max) || !ge(s.gm, f.gm_min)) return false;
+      if (f.eps_pos && !((s.eps ?? -1) > 0)) return false;
+      if (!sunMatch(T(s, "d"), f.sun_d) || !sunMatch(T(s, "w"), f.sun_w) || !sunMatch(T(s, "m"), f.sun_m)) return false;
+      if (f.resonance && !["d", "w", "m"].every((k) => (T(s, k) || {}).state === 1)) return false;
+      if (!ge(d.rsi, f.rsi_min) || !le(d.rsi, f.rsi_max)) return false;
+      if (f.macd === "golden" && d.cross !== "黃金交叉") return false;
+      if (f.macd === "turn" && !(isNum(d.hist) && isNum(d.hist_prev) && ((d.hist_prev <= 0 && d.hist > 0) || (d.hist < 0 && d.hist > d.hist_prev)))) return false;
+      if (f.macd === "above0" && !(d.dif > 0)) return false;
+      if (f.macd === "hist_pos" && !(d.hist > 0)) return false;
+      if (f.boll === "near_mid" && !(isNum(d.pctb) && d.pctb >= 0.4 && d.pctb <= 0.6)) return false;
+      if (f.boll && f.boll !== "near_mid" && d.bpos !== f.boll) return false;
+      if (f.above_ma20 && !(s.close > s.ma20)) return false;
+      if (f.above_ma60 && !(s.close > s.ma60)) return false;
+      if (f.inst_buy && !((s.i3_amt ?? 0) > 0)) return false;
+      if (!ge(s.f_streak, f.f_streak_min) || !ge(s.t_streak, f.t_streak_min) || !ge(s.t3, f.t3_min)) return false;
+      if (!ge(s.news_score ?? 0, f.news_min)) return false;
+      if (f.has_news && !s.news_count) return false;
+      return true;
+    });
+  }
+
+  const stockCols = () => [
+    { k: "code", t: "股票", l: 1, v: (s) => s.code, r: stockLink },
+    { k: "ind", t: "產業", l: 1, v: (s) => s.industry, r: (s) => `<span class="muted">${esc(s.industry)}</span>` },
+    { k: "close", t: "收盤", v: (s) => s.close, r: (s) => fmt(s.close) },
+    { k: "chg", t: "漲跌%", v: (s) => s.chg, r: (s) => pct(s.chg) },
+    { k: "ret3", t: "3日%", v: (s) => s.ret3, r: (s) => pct(s.ret3) },
+    { k: "vol", t: "量(張)", v: (s) => s.vol, r: (s) => fmt(s.vol, 0) },
+    { k: "d", t: "日", v: (s) => (T(s, "d") || {}).state, r: (s) => sunCell(T(s, "d"), "d") },
+    { k: "w", t: "週", v: (s) => (T(s, "w") || {}).state, r: (s) => sunCell(T(s, "w"), "w") },
+    { k: "m", t: "月", v: (s) => (T(s, "m") || {}).state, r: (s) => sunCell(T(s, "m"), "m") },
+    { k: "rsi", t: "RSI", v: (s) => (T(s, "d") || {}).rsi, r: (s) => fmt((T(s, "d") || {}).rsi, 0) },
+    { k: "hist", t: "MACD柱", v: (s) => (T(s, "d") || {}).hist, r: (s) => sgn((T(s, "d") || {}).hist, 2) },
+    { k: "pctb", t: "布林%b", v: (s) => (T(s, "d") || {}).pctb, r: (s) => fmt((T(s, "d") || {}).pctb, 2) },
+    { k: "i3", t: "法人3日(張)", v: (s) => s.i3, r: (s) => sgn(s.i3) },
+    { k: "t_streak", t: "投信連買", v: (s) => s.t_streak, r: (s) => sgn(s.t_streak) },
+    { k: "rev_yoy", t: "營收年增", v: (s) => s.rev_yoy, r: (s) => pct(s.rev_yoy, 1) },
+    { k: "pe", t: "本益比", v: (s) => s.pe, r: (s) => fmt(s.pe, 1) },
+    { k: "eps", t: "EPS", v: (s) => s.eps, r: (s) => fmt(s.eps) },
+    { k: "news", t: "新聞", v: (s) => s.news_score, r: (s) => (s.news_count ? `${sgn(s.news_score)}<span class="muted">/${s.news_count}則</span>` : "–") },
+  ];
+
+  let screenPage = 0;
+  const PAGE = 100;
+  function renderScreen(resetPage = true) {
+    if (resetPage) screenPage = 0;
+    const rows = applyFilters(readFilters());
+    $("#screen-count").textContent = `符合 ${rows.length} 檔（共 ${S.length} 檔）`;
+    const el = $("#t-screen");
+    renderTable(el, stockCols(), rows, { sortKey: "ret3", page: screenPage, pageSize: PAGE, rerender: () => renderScreen(false) });
+    const pages = Math.ceil(rows.length / PAGE);
+    $("#screen-pager").innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => `<button class="${i === screenPage ? "cur" : ""}" data-p="${i}">${i + 1}</button>`).join("") : "";
+    $$("#screen-pager button").forEach((b) => b.addEventListener("click", () => { screenPage = +b.dataset.p; renderScreen(false); }));
+  }
+
+  function renderWatch() {
+    const rows = watch.map((c) => byCode[c]).filter(Boolean);
+    renderTable($("#t-watch"), stockCols(), rows, { sortKey: "ret3", rerender: renderWatch });
+  }
+
+  // ---------------- 個股詳情 ----------------
+  let chart = null;
+  const klineCache = {};
+  window.__kline = (code, rows) => { klineCache[code] = rows; };
+  function loadKline(code) {
+    return new Promise((resolve, reject) => {
+      if (klineCache[code]) return resolve(klineCache[code]);
+      const sc = document.createElement("script");
+      sc.src = `data/out/kline/${code}.js`;
+      sc.onload = () => (klineCache[code] ? resolve(klineCache[code]) : reject());
+      sc.onerror = reject;
+      document.body.appendChild(sc);
+    });
+  }
+
+  function lightsTable(s) {
+    const row = (k, label) => {
+      const t = T(s, k);
+      if (!t) return `<tr><th>${label}</th><td colspan="4" class="muted">無資料</td></tr>`;
+      const ins = (n) => t.insufficient && t.insufficient.includes(n);
+      const rsiC = ins("rsi") ? '<span class="muted">資料不足</span>'
+        : `<span class="${t.rsi > 70 ? "up" : t.rsi < 30 ? "down" : ""}">${fmt(t.rsi, 1)}${t.rsi > 70 ? " 超買" : t.rsi < 30 ? " 超賣" : ""}</span>`;
+      const macdC = ins("macd") ? '<span class="muted">資料不足</span>'
+        : `${sgn(t.hist, 2)} ${t.hist > t.hist_prev ? "↑" : "↓"}${t.cross ? ` <span class="tag ${t.cross === "黃金交叉" ? "tech" : ""}">${t.cross}</span>` : ""}`;
+      const bbC = ins("boll") ? '<span class="muted">資料不足</span>' : `${t.bpos || "–"} <span class="muted">%b ${fmt(t.pctb, 2)}</span>`;
+      const st = t.sig_date ? `<div class="muted" style="font-size:12px">${t.sig_type === 1 ? "翻日出" : "翻日落"} ${t.sig_date}（${t.since} 根前）${t.stamina ? "·續航" + t.stamina : ""}</div>` : "";
+      return `<tr><th>${label}${k !== "d" && D.meta.provisional[k] ? '<span class="badge warn">暫定</span>' : ""}</th><td>${sunCell(t, k)}${st}</td><td>${rsiC}</td><td>${macdC}</td><td>${bbC}</td></tr>`;
+    };
+    return `<table class="lights"><thead><tr><th class="nosort">週期</th><th class="nosort">日出日落</th><th class="nosort">RSI(14)</th><th class="nosort">MACD柱(12,26,9)</th><th class="nosort">布林(20,2)</th></tr></thead>
+      <tbody>${row("d", "日")}${row("w", "週")}${row("m", "月")}</tbody></table>`;
+  }
+
+  const maTxt = (label, ma, up, close) =>
+    isNum(ma) ? `${label} ${fmt(ma)}${up ? "↑" : "↓"}（${close > ma ? "站上" : "跌破"}）` : `${label} 資料不足`;
+  const streakTxt = (n) => (n >= 14 ? "14+" : n); // 只抓 14 個月營收
+
+  function openDetail(code) {
+    const s = byCode[code];
+    if (!s) return;
+    const starred = watch.includes(code);
+    const kv = (pairs) => `<div class="kv">${pairs.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("")}</div>`;
+    const news = (s.news || []).map((n) =>
+      `<li>${n.s > 0 ? '<span class="up">▲</span>' : n.s < 0 ? '<span class="down">▼</span>' : "・"} <a href="${esc(n.url)}" target="_blank">${esc(n.t)}</a> <span class="muted">${new Date(n.ts * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span></li>`).join("");
+    $("#detail").innerHTML = `
+      <div class="d-head"><span class="nm">${s.code} ${esc(s.name)}</span>
+        <span class="muted">${s.market}·${esc(s.industry)}</span>
+        <span class="px ${s.chg > 0 ? "up" : s.chg < 0 ? "down" : ""}">${fmt(s.close)}</span> ${pct(s.chg)}
+        <button class="star" id="star">${starred ? "★ 已加入自選" : "☆ 加入自選"}</button></div>
+      <div>${s.groups.map((g) => `<span class="tag ${g.startsWith("概念") ? "hot" : ""}">${esc(gname(g))}</span>`).join("")}</div>
+      <div class="panel" style="margin-top:10px">${lightsTable(s)}
+        <p class="hint">${maTxt("月線(20MA)", s.ma20, s.ma20_up, s.close)}　${maTxt("季線(60MA)", s.ma60, s.ma60_up, s.close)}　* 週/月 K 尚未收完為暫定狀態</p></div>
+      <div class="tf-switch">K 線：<button data-tf="d" class="on">日</button><button data-tf="w">週</button><button data-tf="m">月</button>
+        <span class="muted" style="margin-left:8px">▲日出（空翻多） ▼日落（多翻空）　虛線為布林通道</span></div>
+      <div id="chart"></div>
+      <div class="d-grid" style="margin-top:12px">
+        <div class="panel"><h3>📊 基本面</h3>${kv([
+          ["月營收年增", pct(s.rev_yoy, 1)], ["月營收月增", pct(s.rev_mom, 1)],
+          ["連續年增", isNum(s.rev_yoy_streak) ? streakTxt(s.rev_yoy_streak) + " 個月" : "–"], ["營收月份", s.rev_month || "–"],
+          ["本益比", fmt(s.pe, 1)], ["殖利率", isNum(s.yield) ? fmt(s.yield) + "%" : "–"],
+          ["股價淨值比", fmt(s.pb)], [`EPS ${s.eps_q || ""}`, fmt(s.eps)],
+          ["毛利率", isNum(s.gm) ? fmt(s.gm) + "%" : "–"], ["營益率", isNum(s.opm) ? fmt(s.opm) + "%" : "–"]])}</div>
+        <div class="panel"><h3>💰 籌碼面（張）</h3>${kv([
+          ["外資 今日", sgn(s.f1)], ["外資 3日", sgn(s.f3)], ["投信 今日", sgn(s.t1)], ["投信 3日", sgn(s.t3)],
+          ["自營 今日", sgn(s.d1)], ["自營 3日", sgn(s.d3)], ["外資連買", sgn(s.f_streak) + " 日"], ["投信連買", sgn(s.t_streak) + " 日"],
+          ["法人3日金額", isNum(s.i3_amt) ? sgn(s.i3_amt, 2) + " 億" : "–"], ["20日均量", fmt(s.avgvol20, 0)]])}</div>
+        <div class="panel"><h3>📰 消息面 <small>近 3 日分數 ${sgn(s.news_score ?? 0)}</small></h3>
+          ${news ? `<ul class="news-list">${news}</ul>` : '<p class="muted">近 3 日無相關新聞</p>'}</div>
+      </div>`;
+    $("#modal").classList.remove("hidden");
+    $("#star").addEventListener("click", () => {
+      watch = watch.includes(code) ? watch.filter((c) => c !== code) : [...watch, code];
+      saveWatch();
+      $("#star").textContent = watch.includes(code) ? "★ 已加入自選" : "☆ 加入自選";
+      renderWatch();
+    });
+    loadKline(code).then((rows) => {
+      drawChart(rows, "d");
+      $$(".tf-switch button").forEach((b) => b.addEventListener("click", () => {
+        $$(".tf-switch button").forEach((x) => x.classList.toggle("on", x === b));
+        drawChart(rows, b.dataset.tf);
+      }));
+    }).catch(() => ($("#chart").innerHTML = '<div class="empty">找不到 K 線資料，請重新執行 update.bat</div>'));
+  }
+
+  // ---------------- K 線（日出日落規則同 fetcher/indicators.py） ----------------
+  function isoWeekKey(ds) {
+    const d = new Date(ds + "T00:00:00Z");
+    const day = (d.getUTCDay() + 6) % 7;
+    d.setUTCDate(d.getUTCDate() - day + 3);
+    const y = d.getUTCFullYear();
+    const w1 = new Date(Date.UTC(y, 0, 4));
+    return y * 100 + 1 + Math.round(((d - w1) / 86400000 - 3 + ((w1.getUTCDay() + 6) % 7)) / 7);
+  }
+  function aggregate(rows, tf) {
+    if (tf === "d") return rows.map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], v: r[5] }));
+    const key = tf === "w" ? (r) => isoWeekKey(r[0]) : (r) => r[0].slice(0, 7);
+    const out = [];
+    let cur = null, k0 = null;
+    for (const r of rows) {
+      const k = key(r);
+      if (k !== k0) {
+        if (cur) out.push(cur);
+        cur = { time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], v: r[5] };
+        k0 = k;
+      } else {
+        cur.high = Math.max(cur.high, r[2]); cur.low = Math.min(cur.low, r[3]); cur.close = r[4]; cur.v += r[5];
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  function drawChart(rows, tf) {
+    const bars = aggregate(rows, tf);
+    const el = $("#chart");
+    if (chart) { chart.remove(); chart = null; }
+    el.innerHTML = "";
+    chart = LightweightCharts.createChart(el, {
+      layout: { background: { color: "#0f1419" }, textColor: "#8b98a5" },
+      grid: { vertLines: { color: "#1c252e" }, horzLines: { color: "#1c252e" } },
+      rightPriceScale: { borderColor: "#2a3540" }, timeScale: { borderColor: "#2a3540" },
+      crosshair: { mode: 0 }, autoSize: true,
+    });
+    const candle = chart.addCandlestickSeries({
+      upColor: "#ff4d4f", downColor: "#22c55e", borderUpColor: "#ff4d4f", borderDownColor: "#22c55e", wickUpColor: "#ff4d4f", wickDownColor: "#22c55e",
+    });
+    candle.setData(bars.map(({ v, ...b }) => b));
+    const vol = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" } });
+    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    vol.setData(bars.map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? "rgba(255,77,79,.45)" : "rgba(34,197,94,.45)" })));
+    // 布林通道
+    const N = 20, mid = [], up = [], lo = [];
+    for (let i = N - 1; i < bars.length; i++) {
+      const w = bars.slice(i - N + 1, i + 1).map((b) => b.close);
+      const m = w.reduce((a, b) => a + b, 0) / N;
+      const sd = Math.sqrt(w.reduce((a, b) => a + (b - m) ** 2, 0) / N);
+      mid.push({ time: bars[i].time, value: m }); up.push({ time: bars[i].time, value: m + 2 * sd }); lo.push({ time: bars[i].time, value: m - 2 * sd });
+    }
+    const line = (color, style) => chart.addLineSeries({ color, lineWidth: 1, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    line("#f5a524", 0).setData(mid); line("#4ea1ff", 2).setData(up); line("#4ea1ff", 2).setData(lo);
+    // 日出日落翻轉點
+    const markers = [];
+    let state = 0;
+    for (let i = 1; i < bars.length; i++) {
+      const sig = bars[i].close > bars[i - 1].high ? 1 : bars[i].close < bars[i - 1].low ? -1 : 0;
+      if (sig && sig !== state) {
+        markers.push(sig === 1
+          ? { time: bars[i].time, position: "belowBar", color: "#ff4d4f", shape: "arrowUp", text: "日出" }
+          : { time: bars[i].time, position: "aboveBar", color: "#22c55e", shape: "arrowDown", text: "日落" });
+      }
+      if (sig) state = sig;
+    }
+    candle.setMarkers(markers);
+    const show = tf === "d" ? 120 : tf === "w" ? 80 : 36;
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - show), to: bars.length + 2 });
+  }
+
+  // ---------------- 說明 ----------------
+  $("#help").innerHTML = `
+    <h4>☀ 日出日落（蔡正華分析師理論，依公開資料整理）</h4>
+    <ul><li><b>日出</b>：收盤價站上「前一根 K 線最高價」→ 空翻多。</li>
+      <li><b>日落</b>：收盤價跌破「前一根 K 線最低價」→ 多翻空。</li>
+      <li>狀態延續到出現反向訊號為止；多方中再出現站上前高只是延續，不算新的日出。</li>
+      <li><b>續航力</b>：翻轉後 3 根 K 線內沒出現反向訊號、且收盤沒跌回翻轉 K 棒低點（日落則為沒站回高點）＝確認；未滿 3 根＝觀察中。</li>
+      <li>週、月級別用週 K、月 K 判斷；當週/當月尚未結束時以「到今天為止」的 K 棒計算，標示 * 或「暫定」。</li></ul>
+    <h4>🔥 資金流向族群熱度</h4>
+    <p>每個族群（官方產業別＋config/concepts.json 自訂概念股）計算近 3 個交易日的：法人合計買超金額、成員平均漲幅、成交金額相對前 20 日的放大倍數、上漲家數比例；
+      每項換算成在所有族群中的百分位（0~100）後依權重加總。只計入成員 ≥ 3 檔的族群。</p>
+    <h4>🚀 補漲推薦</h4>
+    <p>在熱度前 N 名族群中，找出近 3 日漲幅落後所屬最熱族群平均的個股，再以流動性、基本面（排除地雷）、技術面項數過濾，依分數排序。回測固定用預設參數。</p>
+    <h4>🔄 更新資料</h4>
+    <p>每天 16:30 以後（三大法人資料公布後）雙擊 <b>update.bat</b>，完成後重新整理此頁。自訂概念股請編輯 <b>config/concepts.json</b>，新聞關鍵字在 <b>config/news_keywords.json</b>。</p>
+    <h4>⚠ 限制</h4>
+    <ul><li>價格未做除權息還原，除權息日的 K 棒可能產生假的日落訊號。</li>
+      <li>月 K 只有約 36 根，月級別 MACD 前段數值較不準；新上市股票會標示「資料不足」。</li>
+      <li>消息面只看標題與摘要的關鍵字，無法理解語意。</li></ul>`;
+
+  // ---------------- 事件綁定 ----------------
+  function switchTab(name) {
+    $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
+  }
+  $$("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+  $$("[data-w]").forEach((inp) => {
+    const k = inp.dataset.w;
+    inp.value = P[k];
+    inp.nextElementSibling.textContent = P[k];
+    inp.addEventListener("input", () => {
+      P[k] = +inp.value; inp.nextElementSibling.textContent = P[k]; save(); renderGroups(); renderRec();
+    });
+  });
+  $("#g-type").addEventListener("change", renderGroups);
+  $("#w-reset").addEventListener("click", () => {
+    ["w_inst", "w_ret", "w_vol", "w_up"].forEach((k) => (P[k] = DEFAULTS[k]));
+    save();
+    $$("[data-w]").forEach((inp) => { inp.value = P[inp.dataset.w]; inp.nextElementSibling.textContent = P[inp.dataset.w]; });
+    renderGroups(); renderRec();
+  });
+  $$("[data-p]").forEach((inp) => {
+    const k = inp.dataset.p;
+    if (inp.type === "checkbox") inp.checked = !!P[k]; else inp.value = P[k];
+    inp.addEventListener("change", () => {
+      P[k] = inp.type === "checkbox" ? inp.checked : Number(inp.value);
+      save(); renderRec();
+    });
+  });
+  $("#p-reset").addEventListener("click", () => {
+    Object.keys(DEFAULTS).filter((k) => !k.startsWith("w_")).forEach((k) => (P[k] = DEFAULTS[k]));
+    save();
+    $$("[data-p]").forEach((inp) => { if (inp.type === "checkbox") inp.checked = !!P[inp.dataset.p]; else inp.value = P[inp.dataset.p]; });
+    renderRec();
+  });
+  $$("[data-f]").forEach((el) => el.addEventListener(el.type === "text" ? "input" : "change", () => renderScreen()));
+  $("#f-reset").addEventListener("click", () => {
+    $$("[data-f]").forEach((el) => (el.type === "checkbox" ? (el.checked = false) : (el.value = "")));
+    renderScreen();
+  });
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest(".open, tr.click[data-code]");
+    if (a && a.dataset.code) { e.preventDefault(); openDetail(a.dataset.code); }
+  });
+  const closeModal = () => { $("#modal").classList.add("hidden"); if (chart) { chart.remove(); chart = null; } };
+  $("#modal-close").addEventListener("click", closeModal);
+  $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+
+  // ---------------- 標頭 ----------------
+  const m = D.meta;
+  $("#meta").innerHTML = `資料日期 <b>${m.date}</b>　法人 <b>${m.chip_date || "–"}</b>${m.chip_ok ? "" : '<span class="badge warn">法人資料未更新</span>'}
+    ${m.provisional.w ? '<span class="badge warn">週K暫定</span>' : ""}${m.provisional.m ? '<span class="badge warn">月K暫定</span>' : ""}
+    　<span title="歷史資料起始 ${m.history_from}">更新於 ${m.generated}</span>`;
+
+  renderGroups();
+  renderRec();
+  renderScreen();
+  renderWatch();
+})();
