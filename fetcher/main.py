@@ -80,9 +80,14 @@ def main():
 
     bt = result["backtest"]
     if bt:
-        s5, s10 = bt["summary"]["5"], bt["summary"]["10"]
-        log(f"回測（{bt['from']}~{bt['to']}）：5日平均 {s5['avg']}%、勝率 {s5['win_rate']}%（基準 {s5['bench_avg']}%）；"
-            f"10日平均 {s10['avg']}%、勝率 {s10['win_rate']}%（基準 {s10['bench_avg']}%）")
+        sm = bt["summary"]
+        log(f"回測（{bt['from']}~{bt['to']}，隔日開盤進場、扣成本 {bt['cost']}%）：")
+        for k, label in (("5", "持有5日"), ("10", "持有10日"), ("sunset", "日落出場")):
+            s_ = sm[k]
+            if s_.get("trades"):
+                log(f"  {label}：平均 {s_['avg']}%、勝率 {s_['win_rate']}%、{s_['trades']} 筆（基準 {s_.get('bench_avg')}%）")
+        st = bt["stability"]
+        log(f"  10日超額報酬：前半年 {st['first']}%、後半年 {st['second']}%")
     log(f"✔ 完成，共 {result['meta']['n_stocks']} 檔，耗時 {time.time() - t0:.0f} 秒。請開啟 index.html")
 
 

@@ -14,7 +14,7 @@
 
 <nav id="tabs">
   <button data-tab="groups" class="active">🔥 資金流向族群</button>
-  <button data-tab="rec">🚀 補漲推薦</button>
+  <button data-tab="rec">🚀 族群帶動推薦</button>
   <button data-tab="screen">🔎 全市場篩選</button>
   <button data-tab="watch">⭐ 自選股</button>
   <button data-tab="help">❔ 說明</button>
@@ -42,19 +42,25 @@
   <!-- 推薦 -->
   <section id="tab-rec" class="tab">
     <div class="panel">
-      <h3>補漲推薦條件 <small>從熱門族群中找出「還沒漲」且技術面轉強的個股</small></h3>
+      <h3>族群帶動推薦條件 <small>熱門族群中，趨勢轉強且法人進場、但還沒比族群漲得多的個股</small></h3>
       <div class="form-grid">
         <label>熱門族群取前 <input type="number" data-p="top_groups" min="1" max="30"> 名</label>
         <label>落後族群平均至少 <input type="number" data-p="lag_gap" step="0.5"> %</label>
         <label>20日均量 ≥ <input type="number" data-p="min_vol" step="100"> 張</label>
-        <label>技術面至少符合 <input type="number" data-p="min_tech" min="0" max="5"> 項</label>
         <label>RSI(日) 介於 <input type="number" data-p="rsi_lo" class="s"> ~ <input type="number" data-p="rsi_hi" class="s"></label>
-        <label><input type="checkbox" data-p="fund_filter"> 排除地雷（營收年增&gt;0 且 EPS&gt;0）</label>
         <label>顯示前 <input type="number" data-p="top_n" min="5" max="100"> 檔</label>
+      </div>
+      <div class="form-grid" style="margin-top:8px">
+        <span class="muted">必要條件：</span>
+        <label><input type="checkbox" data-p="req_inst"> 法人 3 日買超</label>
+        <label><input type="checkbox" data-p="req_month"> 月級別多方</label>
+        <label><input type="checkbox" data-p="req_ma60"> 站上季線</label>
+        <label><input type="checkbox" data-p="fund_filter"> 排除地雷（營收年增&gt;0 且 EPS&gt;0）</label>
         <button id="p-reset" class="ghost">恢復預設</button>
       </div>
-      <p class="hint">技術面 5 項：①日級別 3 根內翻日出 ②週級別多方 ③RSI 在區間內 ④MACD 柱狀體翻正或縮腳 ⑤股價在布林中軌附近或剛站上中軌。
-        分數 = 族群熱度×0.3 + 技術項數×10 + 籌碼項數×8（法人3日買超、投信剛開始買）+ 新聞偏多 5 + 營收連 3 月年增 5。</p>
+      <p class="hint">固定條件：日級別 3 根內翻日出，或週級別多方（至少一項）。
+        分數 = 日出 10 + 週多方 10 + 法人買超 8 + 投信剛開始買 8 + 族群熱度×0.1 + 新聞偏多 5 + 營收連 3 月年增 5。
+        RSI／MACD／布林在回測中沒有幫助（RSI 40~60 甚至較差），已不列入推薦，僅供篩選頁參考。</p>
     </div>
     <div class="table-wrap"><table id="t-rec"></table></div>
     <div class="panel" id="backtest"></div>

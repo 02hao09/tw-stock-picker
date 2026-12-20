@@ -1,17 +1,24 @@
-"""族群熱度與「補漲推薦」規則（回測用的 Python 版本）。
+"""族群熱度與「族群帶動推薦」規則（回測用的 Python 版本）。
 
 ⚠ 這裡的規則必須與 assets/app.js 的 computeHeat / recommend 保持一致。
+
+規則依 1 年歷史資料的因子拆解調整（2026-12）：
+  - 有效：族群熱度、法人 3 日買超、日級別剛翻日出、週級別多方、月級別多方、站上季線、投信剛開始買
+  - 無效或反效果（已移出推薦條件，只留在篩選頁參考）：RSI 40~60、MACD 柱翻正/縮腳、布林中軌附近
+  - 「落後族群」與否差異不大，預設落後幅度改為 0（只要不比族群平均強即可），網頁上可調
 """
 import numpy as np
 
 DEFAULTS = {
     # 族群熱度權重（%）
     "w_inst": 35, "w_ret": 25, "w_vol": 25, "w_up": 15,
-    "top_groups": 5,      # 取熱度前 N 名族群
-    "lag_gap": 2.0,       # 個股近 3 日漲幅至少落後族群平均幾個百分點
-    "min_vol": 500,       # 20 日均量（張）
-    "min_tech": 2,        # 技術面至少符合幾項
-    "rsi_lo": 40, "rsi_hi": 60,
+    "top_groups": 5,       # 取熱度前 N 名族群
+    "lag_gap": 0.0,        # 個股近 3 日漲幅至少落後族群平均幾個百分點（0 = 不比族群平均強）
+    "min_vol": 500,        # 20 日均量（張）
+    "req_inst": True,      # 必要：法人 3 日合計買超
+    "req_month": True,     # 必要：月級別多方
+    "req_ma60": True,      # 必要：收盤站上季線（60MA）
+    "rsi_lo": 0, "rsi_hi": 100,  # RSI(日) 範圍，預設不限制
     "top_n": 20,
 }
 
@@ -51,36 +58,36 @@ def recommend_cross_section(x, M, p):
     # 每檔股票所屬的最熱族群
     Mt = M[:, top]
     member = Mt.sum(1) > 0
-    best_heat = np.where(Mt > 0, heat[top][None, :], -1).max(1)
-    best_idx = top[np.where(Mt > 0, heat[top][None, :], -1).argmax(1)]
-    lead_ret = g_ret[best_idx]
+    hm = np.where(Mt > 0, heat[top][None, :], -1)
+    best_heat = hm.max(1)
+    lead_ret = g_ret[top[hm.argmax(1)]]
 
     ret3 = x["ret3"]
-    lag = ret3 <= lead_ret - p["lag_gap"]
-    liquid = x["avgvol20"] >= p["min_vol"]
+    ok = member & ~np.isnan(ret3) & (ret3 <= lead_ret - p["lag_gap"]) & (x["avgvol20"] >= p["min_vol"])
 
-    t1 = x["d_sig_recent"]
-    t2 = x["w_state"] == 1
-    t3 = (x["rsi"] >= p["rsi_lo"]) & (x["rsi"] <= p["rsi_hi"])
-    t4 = ((x["hist_prev"] <= 0) & (x["hist"] > 0)) | ((x["hist"] < 0) & (x["hist"] > x["hist_prev"]))
-    t5 = ((x["pctb"] >= 0.45) & (x["pctb"] <= 0.65)) | x["crossed_mid"]
-    tech = sum(np.nan_to_num(t).astype(int) for t in (t1, t2, t3, t4, t5))
-
-    c1 = np.nan_to_num(x["inst3"]) > 0
-    c2 = (x["t_streak"] >= 1) & (x["t_streak"] <= 3)
-    chip = c1.astype(int) + c2.astype(int)
-
-    ok = member & lag & liquid & (tech >= p["min_tech"]) & ~np.isnan(ret3)
-    if "rev_yoy" in x:
+    t_sun = x["d_sig_recent"]                 # 日級別 3 根內翻日出
+    t_week = x["w_state"] == 1                # 週級別多方
+    ok &= t_sun | t_week
+    c_inst = np.nan_to_num(x["inst3"]) > 0
+    if p["req_inst"]:
+        ok &= c_inst
+    if p["req_month"]:
+        ok &= x["m_state"] == 1
+    if p["req_ma60"]:
+        ok &= np.nan_to_num(x["close"]) > np.nan_to_num(x["ma60"], nan=np.inf)
+    rsi = x["rsi"]
+    ok &= (np.nan_to_num(rsi, nan=50) >= p["rsi_lo"]) & (np.nan_to_num(rsi, nan=50) <= p["rsi_hi"])
+    if "rev_yoy" in x:   # 只有即時推薦有基本面資料
         ok &= np.nan_to_num(x["rev_yoy"], nan=-1) > 0
     if "eps" in x:
         ok &= np.nan_to_num(x["eps"], nan=-1) > 0
 
-    score = best_heat * 0.3 + tech * 10 + chip * 8
+    c_trust = (x["t_streak"] >= 1) & (x["t_streak"] <= 3)
+    score = t_sun * 10 + t_week * 10 + c_inst * 8 + c_trust * 8 + best_heat * 0.1
     if "news_score" in x:
         score = score + (np.nan_to_num(x["news_score"]) > 0) * 5
     if "rev_streak" in x:
         score = score + (np.nan_to_num(x["rev_streak"]) >= 3) * 5
     idx = np.nonzero(ok)[0]
-    idx = idx[np.argsort(-score[idx])]
+    idx = idx[np.argsort(-score[idx], kind="stable")]
     return idx[: p["top_n"]]

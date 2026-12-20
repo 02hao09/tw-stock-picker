@@ -16,9 +16,11 @@
   // ---------------- 設定（存在 localStorage） ----------------
   const DEFAULTS = {
     w_inst: 35, w_ret: 25, w_vol: 25, w_up: 15,
-    top_groups: 5, lag_gap: 2, min_vol: 500, min_tech: 2, rsi_lo: 40, rsi_hi: 60, top_n: 20, fund_filter: true,
+    top_groups: 5, lag_gap: 0, min_vol: 500, req_inst: true, req_month: true, req_ma60: true,
+    rsi_lo: 0, rsi_hi: 100, top_n: 20, fund_filter: true,
   };
-  const LS_KEY = "twpicker.settings.v1", LS_WATCH = "twpicker.watch.v1";
+  // v2：2026-12 依因子拆解改版規則，舊設定（min_tech 等）不再沿用
+  const LS_KEY = "twpicker.settings.v2", LS_WATCH = "twpicker.watch.v1";
   const P = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(LS_KEY) || "{}"));
   const save = () => localStorage.setItem(LS_KEY, JSON.stringify(P));
   let watch = JSON.parse(localStorage.getItem(LS_WATCH) || "[]");
@@ -59,30 +61,9 @@
     return [...G].sort((a, b) => b.heat - a.heat);
   }
 
-  // ---------------- 技術燈號判斷 ----------------
   const T = (s, k) => (s.tf && s.tf[k]) || null;
-  function techChecks(s) {
-    const d = T(s, "d") || {}, w = T(s, "w") || {};
-    const t1 = d.state === 1 && isNum(d.since) && d.since <= 2;
-    const t2 = w.state === 1;
-    const t3 = isNum(d.rsi) && d.rsi >= P.rsi_lo && d.rsi <= P.rsi_hi;
-    const t4 = isNum(d.hist) && isNum(d.hist_prev) && ((d.hist_prev <= 0 && d.hist > 0) || (d.hist < 0 && d.hist > d.hist_prev));
-    const crossedMid = d.bpos === "中軌之上" || d.bpos === "突破上軌" ? recentlyCrossedMid(s) : false;
-    const t5 = (isNum(d.pctb) && d.pctb >= 0.45 && d.pctb <= 0.65) || crossedMid;
-    return [
-      [t1, `日級別${d.since === 0 ? "今日" : d.since + "日前"}翻日出`],
-      [t2, "週級別多方"],
-      [t3, `RSI ${fmt(d.rsi, 0)} 未過熱`],
-      [t4, d.hist_prev <= 0 && d.hist > 0 ? "MACD 柱翻正" : "MACD 柱縮腳"],
-      [t5, crossedMid ? "剛站上布林中軌" : "布林中軌附近"],
-    ];
-  }
-  // 「3 日內由中軌下方站上」：K 線檔才有逐日資料，這裡用 Python 提供的 mid_cross 欄位（若有）
-  function recentlyCrossedMid(s) {
-    return !!(s.tf && s.tf.d && s.tf.d.mid_cross);
-  }
 
-  // ---------------- 補漲推薦 ----------------
+  // ---------------- 族群帶動推薦（規則同 fetcher/strategy.py） ----------------
   function recommend(sortedGroups) {
     const top = sortedGroups.slice(0, P.top_groups);
     const rank = Object.fromEntries(top.map((g, i) => [g.id, i]));
@@ -93,23 +74,33 @@
       const lead = byGroup[mine[0]];
       if (!(s.ret3 <= lead.ret3 - P.lag_gap)) continue;
       if (!(s.avgvol20 >= P.min_vol)) continue;
+      const d = T(s, "d") || {}, w = T(s, "w") || {}, m = T(s, "m") || {};
+      const tSun = d.state === 1 && isNum(d.since) && d.since <= 2;   // 日級別 3 根內翻日出
+      const tWeek = w.state === 1;                                     // 週級別多方
+      if (!(tSun || tWeek)) continue;
+      const cInst = (s.i3_amt ?? 0) > 0;
+      if (P.req_inst && !cInst) continue;
+      if (P.req_month && m.state !== 1) continue;
+      if (P.req_ma60 && !(isNum(s.ma60) && s.close > s.ma60)) continue;
+      const rsi = isNum(d.rsi) ? d.rsi : 50;
+      if (rsi < P.rsi_lo || rsi > P.rsi_hi) continue;
       if (P.fund_filter && !((s.rev_yoy ?? -1) > 0 && (s.eps ?? -1) > 0)) continue;
-      const tech = techChecks(s);
-      const techN = tech.filter((t) => t[0]).length;
-      if (techN < P.min_tech) continue;
-      const c1 = (s.i3_amt ?? 0) > 0;
-      const c2 = s.t_streak >= 1 && s.t_streak <= 3;
+      const cTrust = s.t_streak >= 1 && s.t_streak <= 3;
       const newsPos = (s.news_score ?? 0) > 0;
       const revStreak = (s.rev_yoy_streak ?? 0) >= 3;
-      const score = lead.heat * 0.3 + techN * 10 + (c1 + c2) * 8 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0);
+      const score = tSun * 10 + tWeek * 10 + cInst * 8 + cTrust * 8 + lead.heat * 0.1 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0);
+      const gap = lead.ret3 - s.ret3;
       const reasons = [`<span class="tag hot">${esc(lead.name)} 熱度 ${fmt(lead.heat, 0)}</span>`,
-        `<span class="tag hot">落後族群 ${fmt(lead.ret3 - s.ret3, 1)}%</span>`];
-      tech.filter((t) => t[0]).forEach((t) => reasons.push(`<span class="tag tech">${t[1]}</span>`));
-      if (c1) reasons.push(`<span class="tag chip">法人3日買超 ${fmt(s.i3_amt, 2)}億</span>`);
-      if (c2) reasons.push(`<span class="tag chip">投信連買 ${s.t_streak} 日</span>`);
+        `<span class="tag hot">${gap >= 0.05 ? `落後族群 ${fmt(gap, 1)}%` : "與族群同步"}</span>`];
+      if (tSun) reasons.push(`<span class="tag tech">日級別${d.since === 0 ? "今日" : d.since + "日前"}翻日出</span>`);
+      if (tWeek) reasons.push('<span class="tag tech">週級別多方</span>');
+      if (m.state === 1) reasons.push('<span class="tag tech">月級別多方</span>');
+      if (isNum(s.ma60) && s.close > s.ma60) reasons.push('<span class="tag tech">站上季線</span>');
+      if (cInst) reasons.push(`<span class="tag chip">法人3日買超 ${fmt(s.i3_amt, 2)}億</span>`);
+      if (cTrust) reasons.push(`<span class="tag chip">投信連買 ${s.t_streak} 日</span>`);
       if (newsPos) reasons.push(`<span class="tag news">新聞偏多 +${s.news_score}</span>`);
       if (revStreak) reasons.push(`<span class="tag fund">營收連 ${streakTxt(s.rev_yoy_streak)} 月年增</span>`);
-      out.push({ s, lead, score, techN, reasons });
+      out.push({ s, lead, score, reasons });
     }
     out.sort((a, b) => b.score - a.score);
     return out.slice(0, P.top_n);
@@ -213,19 +204,23 @@
   function renderBacktest() {
     const bt = D.backtest;
     const el = $("#backtest");
-    if (!bt || !bt.summary) {
-      el.innerHTML = "<h3>回測</h3><p class='hint'>法人歷史資料不足，暫無回測。</p>";
+    if (!bt || !bt.summary || !bt.stability) {
+      el.innerHTML = "<h3>回測</h3><p class='hint'>沒有回測資料，請重新執行 update.bat。</p>";
       return;
     }
-    const card = (hz) => {
-      const s = bt.summary[hz];
-      return `<div class="bt-card"><div class="muted">推薦後 ${hz} 日</div>
+    const card = (k, title, extra = "") => {
+      const s = bt.summary[k];
+      if (!s || !s.trades) return "";
+      return `<div class="bt-card"><div class="muted">${title}</div>
         <div class="big">${pct(s.avg)}</div>
         <div>勝率 <b>${fmt(s.win_rate, 1)}%</b>　中位數 ${pct(s.median)}</div>
-        <div class="muted">同期全市場平均 ${pct(s.bench_avg)}　樣本 ${s.trades} 筆</div></div>`;
+        <div class="muted">同期全市場平均 ${pct(s.bench_avg)}　${s.trades} 筆${extra}</div></div>`;
     };
+    const st = bt.stability;
     el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>${bt.from} ~ ${bt.to}，共 ${bt.days} 個交易日</small></h3>
-      <div class="bt-cards">${card("5")}${card("10")}</div>
+      <div class="bt-cards">${card("5", "持有 5 日")}${card("10", "持有 10 日")}
+        ${card("sunset", `跌破日落出場（最多 ${bt.max_hold} 日）`, `　平均持有 ${fmt(bt.summary.sunset.avg_hold, 1)} 日`)}</div>
+      <p>持有 10 日的超額報酬（相對全市場）：前半年 ${pct(st.first)}、後半年 ${pct(st.second)} <span class="muted">（分界 ${st.split}）</span></p>
       <p class="hint">${esc(bt.note)} 上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p>`;
   }
 
@@ -493,8 +488,10 @@
     <h4>🔥 資金流向族群熱度</h4>
     <p>每個族群（官方產業別＋config/concepts.json 自訂概念股）計算近 3 個交易日的：法人合計買超金額、成員平均漲幅、成交金額相對前 20 日的放大倍數、上漲家數比例；
       每項換算成在所有族群中的百分位（0~100）後依權重加總。只計入成員 ≥ 3 檔的族群。</p>
-    <h4>🚀 補漲推薦</h4>
-    <p>在熱度前 N 名族群中，找出近 3 日漲幅落後所屬最熱族群平均的個股，再以流動性、基本面（排除地雷）、技術面項數過濾，依分數排序。回測固定用預設參數。</p>
+    <h4>🚀 族群帶動推薦</h4>
+    <p>在熱度前 N 名族群中，找出漲幅沒有超過族群平均、日級別剛翻日出或週級別多方、法人 3 日買超、月級別多方且站上季線的個股，依分數排序。</p>
+    <p>規則依 1 年歷史資料的因子拆解訂定：法人買超、日出、週／月多方、站上季線有明顯幫助；RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。
+      回測採推薦隔日開盤進場並扣除來回交易成本，固定使用預設參數。回測期間只有約 1 年且為多頭行情，請持續觀察實際表現。</p>
     <h4>🔄 更新資料</h4>
     <p>每天 16:30 以後（三大法人資料公布後）雙擊 <b>update.bat</b>，完成後重新整理此頁。自訂概念股請編輯 <b>config/concepts.json</b>，新聞關鍵字在 <b>config/news_keywords.json</b>。</p>
     <h4>⚠ 限制</h4>
