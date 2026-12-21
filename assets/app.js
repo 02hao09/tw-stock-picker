@@ -115,6 +115,15 @@
     if (tf.state === -1) return `<span class="sun bear ${tf.sig === -1 ? "fresh" : ""}">🌙${tf.sig === -1 ? "剛日落" : "空方"}${prov}</span>`;
     return '<span class="muted">–</span>';
   }
+  // 續抱規則：週級別多方且收盤站上季線（每週五收盤檢查，回測中最能降低換手成本的出場方式）
+  const holdTip = "持有中的股票：週級別仍多方且收盤站上季線就續抱；任一條件不符，週五收盤確認後出場";
+  const holdOk = (s) => (T(s, "w") || {}).state === 1 && isNum(s.close) && isNum(s.ma60) && s.close > s.ma60;
+  function holdCell(s) {
+    if (!T(s, "w") || !isNum(s.ma60)) return '<span class="muted">–</span>';
+    if (holdOk(s)) return '<span class="tag ok">續抱</span>';
+    const why = (T(s, "w") || {}).state !== 1 ? "週轉空" : "破季線";
+    return `<span class="tag bad" title="${why}">出場（${why}）</span>`;
+  }
   const stockLink = (s) => `<a href="#" class="open" data-code="${s.code}" style="color:inherit;text-decoration:none"><b>${s.code}</b> ${esc(s.name)}</a>`;
 
   // 通用排序表格
@@ -195,33 +204,120 @@
       { k: "d", t: "日", r: (r) => sunCell(T(r.s, "d"), "d") },
       { k: "w", t: "週", r: (r) => sunCell(T(r.s, "w"), "w") },
       { k: "m", t: "月", r: (r) => sunCell(T(r.s, "m"), "m") },
+      { k: "hold", t: "續抱", tip: holdTip, r: (r) => holdCell(r.s) },
       { k: "why", t: "推薦理由", l: 1, r: (r) => r.reasons.join("") },
     ];
     renderTable($("#t-rec"), cols, rows, { sortKey: "score", rerender: renderRec });
     renderBacktest();
   }
 
+  let btRendered = false, btChart = null, btRedraw = null;
   function renderBacktest() {
+    if (btRendered) return;   // 回測固定用預設值，參數調整時不需重畫
+    btRendered = true;
     const bt = D.backtest;
     const el = $("#backtest");
-    if (!bt || !bt.summary || !bt.stability) {
+    if (!bt || !bt.periods) {
       el.innerHTML = "<h3>回測</h3><p class='hint'>沒有回測資料，請重新執行 update.bat。</p>";
       return;
     }
-    const card = (k, title, extra = "") => {
-      const s = bt.summary[k];
-      if (!s || !s.trades) return "";
-      return `<div class="bt-card"><div class="muted">${title}</div>
-        <div class="big">${pct(s.avg)}</div>
-        <div>勝率 <b>${fmt(s.win_rate, 1)}%</b>　中位數 ${pct(s.median)}</div>
-        <div class="muted">同期全市場平均 ${pct(s.bench_avg)}　${s.trades} 筆${extra}</div></div>`;
+    const PN = { oos: "樣本外（規則沒看過）", is: "調規則期間（樣本內）" };
+    const pp = ["oos", "is"].filter((k) => bt.periods[k] && bt.periods[k].days);
+    const head = pp.map((k) => `<th class="nosort" colspan="4">${PN[k]}<br><span class="muted">${bt.periods[k].from} ~ ${bt.periods[k].to}</span></th>`).join("");
+    const sub = pp.map(() => '<th class="nosort">平均</th><th class="nosort">勝率</th><th class="nosort">超額</th><th class="nosort">持有</th>').join("");
+    const rowsDef = [["5", "持有 5 日"], ["10", "持有 10 日"], ["hold20", null], ["sunset", null], ["w_sunset_close", null], ["trend", null]];
+    const trRows = rowsDef.map(([k, lbl]) => {
+      const any = pp.map((q) => bt.periods[q].summary[k]).find((x) => x && x.trades);
+      if (!any) return "";
+      const cells = pp.map((q) => {
+        const x = bt.periods[q].summary[k];
+        if (!x || !x.trades) return "<td colspan=4>–</td>";
+        const exc = isNum(x.excess) ? x.excess : isNum(x.bench_avg) ? x.avg + bt.cost - x.bench_avg : null;
+        return `<td>${pct(x.avg)}</td><td>${fmt(x.win_rate, 1)}%</td><td>${pct(exc)}</td><td>${isNum(x.avg_hold) ? fmt(x.avg_hold, 1) : k}</td>`;
+      }).join("");
+      return `<tr><td class="l">${esc(lbl || any.label)}${k === "trend" ? ' <span class="tag ok">建議</span>' : ""}</td>${cells}</tr>`;
+    }).join("");
+
+    const AN = [["hold", `族群帶動前 ${bt.port_n} 檔，每週選股＋續抱`, true], ["weekly", `族群帶動前 ${bt.port_n} 檔，每週全部換新`],
+      ["etf", "0050 買進持有"], ["ew", "全市場流動股等權重"]];
+    const ap = ["oos", "is"].filter((k) => bt.accounts && bt.accounts[k]);
+    const accHead = ap.map((k) => `<th class="nosort" colspan="3">${PN[k]}<br><span class="muted">${bt.accounts[k].from} ~ ${bt.accounts[k].to}</span></th>`).join("");
+    const accSub = ap.map(() => '<th class="nosort">總報酬</th><th class="nosort">最大回撤</th><th class="nosort">換手</th>').join("");
+    const accRows = AN.map(([k, lbl, rec]) => `<tr><td class="l">${lbl}${rec ? ' <span class="tag ok">建議</span>' : ""}</td>` +
+      ap.map((q) => {
+        const m = bt.accounts[q][k];
+        return m ? `<td>${pct(m.total, 1)}</td><td>${pct(m.mdd, 1)}</td><td>${isNum(m.turnover) ? m.turnover + "%" : "–"}</td>` : "<td colspan=3>–</td>";
+      }).join("") + "</tr>").join("");
+
+    el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>規則是用 ${bt.tune_start} 之後的資料調整的；之前的期間規則沒看過，比較能代表未來的真實表現</small></h3>
+      <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤等權重買進，扣實際換股成本</small></h4>
+      <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${accHead}</tr><tr>${accSub}</tr></thead><tbody>${accRows}</tbody></table></div>
+      <div class="bt-curve-tabs">${ap.map((k, i) => `<button class="ghost ${i === 0 ? "cur" : ""}" data-curve="${k}">${PN[k]}</button>`).join("")}
+        <span class="muted">橘＝續抱　灰＝每週全換　藍＝0050</span></div>
+      <div id="bt-curve" class="bt-curve"></div>
+      <h4 class="bt-h">🧾 單筆交易與出場方式 <small class="muted">平均已扣成本；超額為相對同期全市場（未扣成本）；持有為平均交易日數</small></h4>
+      <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">出場方式</th>${head}</tr><tr>${sub}</tr></thead><tbody>${trRows}</tbody></table></div>
+      <p class="hint">怎麼看：單筆交易的超額報酬在兩段期間都是正的，表示「族群帶動＋趨勢＋法人」的選股確實有一點優勢；
+        但優勢只有每筆約 1~2%，<b>每週全部換股</b>的成本（每次來回 ${bt.cost}%）就會把它吃光。<b>續抱</b>讓換手率從九成降到兩成，才保留得住獲利。
+        即使如此，樣本外期間仍輸給 0050 買進持有。</p>
+      <p class="hint">${esc(bt.note)} 尚未出場的部位以最後收盤價計算。上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p>`;
+    const draw = (k) => {
+      const cv = bt.accounts[k].curve;
+      const box = $("#bt-curve");
+      if (btChart) { btChart.remove(); btChart = null; }
+      if (!window.LightweightCharts || !cv) return;
+      btChart = LightweightCharts.createChart(box, {
+        height: 260, layout: { background: { color: "transparent" }, textColor: "#8b98a5" },
+        grid: { vertLines: { color: "#1e2731" }, horzLines: { color: "#1e2731" } }, rightPriceScale: { borderColor: "#2a3540" },
+        timeScale: { borderColor: "#2a3540" }, localization: { priceFormatter: (p) => `${p >= 0 ? "+" : ""}${p.toFixed(0)}%` },
+      });
+      [["hold", "#f5a524", "續抱"], ["weekly", "#8b98a5", "每週全換"], ["etf", "#4ea1ff", "0050"]].forEach(([key, color, title]) => {
+        if (!cv[key]) return;
+        const ser = btChart.addLineSeries({ color, lineWidth: key === "hold" ? 3 : 2, title, priceLineVisible: false });
+        ser.setData(cv.dates.map((d, i) => ({ time: d, value: (cv[key][i] - 1) * 100 })));
+      });
+      btChart.timeScale().fitContent();
     };
-    const st = bt.stability;
-    el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>${bt.from} ~ ${bt.to}，共 ${bt.days} 個交易日</small></h3>
-      <div class="bt-cards">${card("5", "持有 5 日")}${card("10", "持有 10 日")}
-        ${card("sunset", `跌破日落出場（最多 ${bt.max_hold} 日）`, `　平均持有 ${fmt(bt.summary.sunset.avg_hold, 1)} 日`)}</div>
-      <p>持有 10 日的超額報酬（相對全市場）：前半年 ${pct(st.first)}、後半年 ${pct(st.second)} <span class="muted">（分界 ${st.split}）</span></p>
-      <p class="hint">${esc(bt.note)} 上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p>`;
+    $$("[data-curve]", el).forEach((b) => b.addEventListener("click", () => {
+      $$("[data-curve]", el).forEach((x) => x.classList.toggle("cur", x === b));
+      draw(b.dataset.curve);
+    }));
+    // 圖表要在分頁顯示後才量得到寬度：切到推薦頁時再畫
+    let curKey = ap[0];
+    btRedraw = () => { if (curKey && $("#bt-curve").clientWidth) draw(curKey); };
+    $$("[data-curve]", el).forEach((b) => b.addEventListener("click", () => (curKey = b.dataset.curve)));
+    btRedraw();
+  }
+
+  // ---------------- 大盤趨勢 ----------------
+  function renderMarket() {
+    const mk = D.market;
+    const el = $("#market");
+    if (!mk) { el.remove(); return; }
+    const st = mk.study;
+    el.innerHTML = `<h3>🧭 大盤趨勢（核心部位進出參考） <small>以 0050 判斷；資料日 ${mk.date}</small></h3>
+      <div class="mk-grid">
+        <div class="mk-main ${mk.above ? "bull" : "bear"}">
+          <div class="big">${mk.above ? "▲ 站上 200 日均線" : "▼ 跌破 200 日均線"}</div>
+          <div>0050 收盤 <b>${fmt(mk.close)}</b>　200 日均線 <b>${fmt(mk.ma200)}</b>（${mk.ma200_up ? "上升中" : "下彎"}）　乖離 ${pct(mk.dist)}</div>
+          <div class="muted">自 ${mk.since} 起${mk.above ? "站上" : "跌破"}，已 ${mk.since_days} 個交易日</div>
+        </div>
+        <div>
+          <div>日 ${sunCell(mk.tf.d, "d")}　週 ${sunCell(mk.tf.w, "w")}　月 ${sunCell(mk.tf.m, "m")}</div>
+          <div>近 20 日：0050 ${pct(mk.ret20.etf, 1)}　模擬正2 ${pct(mk.ret20.lev, 1)}</div>
+          ${mk.ytd && isNum(mk.ytd.etf) ? `<div>今年以來：0050 ${pct(mk.ytd.etf, 1)}　模擬正2 ${pct(mk.ytd.lev, 1)}</div>` : ""}
+        </div>
+        <div class="muted">
+          <div>近 2 年回測（${st.from} ~ ${st.to}）</div>
+          <div>0050 ${pct(st.etf.total, 0)}（回撤 ${pct(st.etf.mdd, 0)}）</div>
+          <div>正2 ${pct(st.lev.total, 0)}（回撤 ${pct(st.lev.mdd, 0)}）</div>
+          <div>正2＋破 200 日線空手 ${pct(st.lev_f.total, 0)}（回撤 ${pct(st.lev_f.mdd, 0)}）</div>
+        </div>
+      </div>
+      <p class="hint">${mk.above
+        ? "0050 站上 200 日均線：長期趨勢偏多，核心部位（0050／正2）可續抱。"
+        : "0050 跌破 200 日均線：長期趨勢轉弱。若採「正2＋200 日線濾網」，規則是出場改持現金，等重新站上再進場；個股推薦也應降低部位。"}
+        正2 為依 0050 每日漲跌 ×2、扣年費 1% 模擬，與實際 00631L 有追蹤誤差；槓桿 ETF 在盤整與空頭會加速耗損，請自行評估能否承受資產腰斬。</p>`;
   }
 
   // ---------------- 篩選頁 ----------------
@@ -292,6 +388,7 @@
     { k: "d", t: "日", v: (s) => (T(s, "d") || {}).state, r: (s) => sunCell(T(s, "d"), "d") },
     { k: "w", t: "週", v: (s) => (T(s, "w") || {}).state, r: (s) => sunCell(T(s, "w"), "w") },
     { k: "m", t: "月", v: (s) => (T(s, "m") || {}).state, r: (s) => sunCell(T(s, "m"), "m") },
+    { k: "hold", t: "續抱", tip: holdTip, v: (s) => (holdOk(s) ? 1 : 0), r: holdCell },
     { k: "rsi", t: "RSI", v: (s) => (T(s, "d") || {}).rsi, r: (s) => fmt((T(s, "d") || {}).rsi, 0) },
     { k: "hist", t: "MACD柱", v: (s) => (T(s, "d") || {}).hist, r: (s) => sgn((T(s, "d") || {}).hist, 2) },
     { k: "pctb", t: "布林%b", v: (s) => (T(s, "d") || {}).pctb, r: (s) => fmt((T(s, "d") || {}).pctb, 2) },
@@ -490,12 +587,18 @@
       每項換算成在所有族群中的百分位（0~100）後依權重加總。只計入成員 ≥ 3 檔的族群。</p>
     <h4>🚀 族群帶動推薦</h4>
     <p>在熱度前 N 名族群中，找出漲幅沒有超過族群平均、日級別剛翻日出或週級別多方、法人 3 日買超、月級別多方且站上季線的個股，依分數排序。</p>
-    <p>規則依 1 年歷史資料的因子拆解訂定：法人買超、日出、週／月多方、站上季線有明顯幫助；RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。
-      回測採推薦隔日開盤進場並扣除來回交易成本，固定使用預設參數。回測期間只有約 1 年且為多頭行情，請持續觀察實際表現。</p>
+    <p>規則依歷史資料的因子拆解訂定，並用 3 年資料分兩段驗證（調規則用的近 1 年、規則沒看過的前 2 年）：
+      族群熱度、法人買超、投信剛開始買、週／月多方、站上季線，在兩段期間都有幫助；日級別剛翻日出只在近 1 年有效；
+      RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。</p>
+    <p><b>持有規則</b>：買進後每週五檢查，週級別多方且站上季線就續抱，否則出場。每週全部換成新名單的成本太高，樣本外會由賺轉賠。
+      回測採推薦隔日開盤進場並扣除來回交易成本，固定使用預設參數；股票清單為目前上市櫃公司（不含已下市），結果偏樂觀。</p>
+    <h4>🧭 大盤趨勢</h4>
+    <p>以 0050 是否站上 200 日均線判斷長期趨勢。近 2 年資料中，0050 買進持有勝過大多數選股策略；
+      若想放大報酬可考慮正2，搭配「跌破 200 日線改持現金」降低回撤。這是核心部位的參考，個股推薦適合作為小比例的衛星部位。</p>
     <h4>🔄 更新資料</h4>
     <p>每天 16:30 以後（三大法人資料公布後）雙擊 <b>update.bat</b>，完成後重新整理此頁。自訂概念股請編輯 <b>config/concepts.json</b>，新聞關鍵字在 <b>config/news_keywords.json</b>。</p>
     <h4>⚠ 限制</h4>
-    <ul><li>價格未做除權息還原，除權息日的 K 棒可能產生假的日落訊號。</li>
+    <ul><li>股票分割、減資造成的價格斷層已自動還原；一般除權息（10% 以內）未還原，除權息日的 K 棒仍可能產生假的日落訊號。</li>
       <li>月 K 只有約 36 根，月級別 MACD 前段數值較不準；新上市股票會標示「資料不足」。</li>
       <li>消息面只看標題與摘要的關鍵字，無法理解語意。</li></ul>`;
 
@@ -503,6 +606,7 @@
   function switchTab(name) {
     $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
+    if (name === "rec" && btRedraw) btRedraw();
   }
   $$("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
@@ -552,9 +656,11 @@
   // ---------------- 標頭 ----------------
   const m = D.meta;
   $("#meta").innerHTML = `資料日期 <b>${m.date}</b>　法人 <b>${m.chip_date || "–"}</b>${m.chip_ok ? "" : '<span class="badge warn">法人資料未更新</span>'}
+    ${D.market ? `<span class="badge ${D.market.above ? "" : "warn"}" title="0050 相對 200 日均線">0050 ${D.market.above ? "▲站上" : "▼跌破"} 200 日線</span>` : ""}
     ${m.provisional.w ? '<span class="badge warn">週K暫定</span>' : ""}${m.provisional.m ? '<span class="badge warn">月K暫定</span>' : ""}
     　<span title="歷史資料起始 ${m.history_from}">更新於 ${m.generated}</span>`;
 
+  renderMarket();
   renderGroups();
   renderRec();
   renderScreen();

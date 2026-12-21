@@ -45,6 +45,7 @@ def main():
     P = analyze.build_price_panel(price)
     C = analyze.build_chip_panel(chip, P["c"].index, list(P["c"].columns))
     last_date = P["c"].index[-1].date()
+    log(f"還原股票分割／減資等價格斷層：{P['adj_events']} 次")
     log(f"價格資料 {len(P['c'])} 個交易日（{P['c'].index[0].date()} ~ {last_date}），法人資料 {len(C['all'])} 日")
 
     fund_cache = os.path.join(RAW_DIR, "fundamentals.json")
@@ -63,6 +64,7 @@ def main():
     result = analyze.compute(P, C, universe, concepts, valuation, revenue, epsm, news)
     log("回測中…")
     result["backtest"] = analyze.backtest(P, C, universe, concepts)
+    result["market"] = analyze.market_status(P)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
     write_js(os.path.join(OUT_DIR, "data.js"), "DATA", result)
 
@@ -80,14 +82,27 @@ def main():
 
     bt = result["backtest"]
     if bt:
-        sm = bt["summary"]
-        log(f"回測（{bt['from']}~{bt['to']}，隔日開盤進場、扣成本 {bt['cost']}%）：")
-        for k, label in (("5", "持有5日"), ("10", "持有10日"), ("sunset", "日落出場")):
-            s_ = sm[k]
-            if s_.get("trades"):
-                log(f"  {label}：平均 {s_['avg']}%、勝率 {s_['win_rate']}%、{s_['trades']} 筆（基準 {s_.get('bench_avg')}%）")
-        st = bt["stability"]
-        log(f"  10日超額報酬：前半年 {st['first']}%、後半年 {st['second']}%")
+        names = {"oos": "樣本外（規則沒看過）", "is": "調規則期間"}
+        for pp, info in bt["periods"].items():
+            sm = info["summary"]
+            log(f"回測 {names[pp]}（{info['from']}~{info['to']}，{info['days']} 日）：")
+            for k in ("5", "10"):
+                s_ = sm[k]
+                if s_.get("trades"):
+                    log(f"  持有{k}日：平均 {s_['avg']}%、勝率 {s_['win_rate']}%、{s_['trades']} 筆（基準 {s_.get('bench_avg')}%）")
+            for k in analyze.EXITS:
+                s_ = sm[k]
+                if s_.get("trades"):
+                    log(f"  {s_['label']}：平均 {s_['avg']}%、勝率 {s_['win_rate']}%、超額 {s_['excess']}%、平均持有 {s_['avg_hold']} 日")
+            acc = bt["accounts"].get(pp)
+            if acc:
+                for k, lbl in (("weekly", "每週全換"), ("hold", "每週＋續抱"), ("etf", "0050"), ("ew", "流動股等權")):
+                    m = acc.get(k)
+                    if m:
+                        log(f"  模擬帳戶 {lbl}：總報酬 {m['total']}%、最大回撤 {m['mdd']}%")
+    mk = result.get("market")
+    if mk:
+        log(f"大盤：0050 {mk['close']}，200 日均線 {mk['ma200']}（{'站上' if mk['above'] else '跌破'}，乖離 {mk['dist']}%）")
     log(f"✔ 完成，共 {result['meta']['n_stocks']} 檔，耗時 {time.time() - t0:.0f} 秒。請開啟 index.html")
 
 

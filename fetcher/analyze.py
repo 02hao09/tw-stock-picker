@@ -31,6 +31,30 @@ def build_price_panel(price_by_date):
         P[k] = P[k].where(~no_trade, P["c"]).where(P["c"].notna())
     P["v"] = P["v"].fillna(0).where(P["c"].notna())
     P["a"] = P["a"].fillna(0).where(P["c"].notna())
+    return adjust_corporate_actions(P)
+
+
+LIMIT_GAP = 0.11   # 台股漲跌幅限制 ±10%，開盤跳空超過 11% 視為分割/減資/面額變更等公司行動
+
+
+def adjust_corporate_actions(P):
+    """把股票分割、減資等造成的價格斷層往前還原，避免回測與日出日落出現假訊號。
+
+    判斷：開盤價相對前收盤跳空超過 ±11%（超出漲跌停），且已上市滿 5 個交易日（新上市前 5 日無漲跌幅限制）。
+    以「當日開盤 ÷ 前日收盤」作為調整比例，套用到之前所有 K 棒（成交量反向調整）。
+    一般除權息（幅度在 10% 內）不調整。
+    """
+    c, o = P["c"], P["o"]
+    gap = o / c.shift(1)
+    listed_days = c.notna().cumsum()
+    event = ((gap - 1).abs() > LIMIT_GAP) & (listed_days > 5)
+    ratio = gap.where(event, 1.0).fillna(1.0)
+    # 某日的調整係數 = 之後所有事件比例的乘積
+    factor = ratio.iloc[::-1].cumprod().iloc[::-1].shift(-1).fillna(1.0)
+    for k in ("o", "h", "l", "c"):
+        P[k] = P[k] * factor
+    P["v"] = P["v"] / factor
+    P["adj_events"] = int(event.values.sum())
     return P
 
 
@@ -227,15 +251,43 @@ def _r(x, nd=2):
 
 # ---------------- 回測 ----------------
 COST = 0.585        # 來回交易成本 %：手續費 0.1425%×2 + 證交稅 0.3%（未計折扣）
-MAX_HOLD = 20       # 日落出場的最長持有天數
+TUNE_START = "2025-12-19"   # 推薦規則是用這天之後的資料調整的；之前的資料對規則來說是「沒看過」的樣本外
+# 出場規則：名稱 -> (說明, 最長持有交易日)
+EXITS = {
+    "hold20": ("固定持有 20 日", 20),
+    "sunset": ("日級別翻日落", 20),
+    "w_sunset_close": ("週級別日落（週 K 收完確認）", 60),
+    "trend": ("續抱：每週五檢查，週級別轉空或跌破季線才出場", 120),
+}
+PORT_N = 10   # 模擬帳戶持股檔數
 
 
-def backtest(P, C, universe, concepts, horizons=(5, 10), lookback=240):
-    """用預設參數重跑每一天的推薦，模擬實際操作的報酬。
+def _stats(arr):
+    pr = np.asarray(arr, dtype=float)
+    if not len(pr):
+        return {"trades": 0}
+    return {"trades": int(len(pr)), "avg": _r(pr.mean()), "median": _r(np.median(pr)),
+            "win_rate": _r((pr > 0).mean() * 100), "p10": _r(np.percentile(pr, 10)), "p90": _r(np.percentile(pr, 90))}
 
-    進場：推薦隔天開盤價。出場：(a) 持有 5 / 10 個交易日後收盤；(b) 日級別翻日落當天收盤（最多 20 日）。
-    報酬已扣來回交易成本。基準為同日所有日均量≥門檻個股，以相同進出場方式計算的平均（未扣成本）。
-    限制：基本面與消息面沒有歷史資料，回測時不納入。
+
+def _nav_metrics(nav, dates):
+    nav = np.asarray(nav, dtype=float)
+    if len(nav) < 2:
+        return None
+    yrs = max((dates[-1] - dates[0]).days / 365.25, 1e-9)
+    dr = nav[1:] / nav[:-1] - 1
+    sharpe = dr.mean() / dr.std() * np.sqrt(252) if dr.std() > 0 else None
+    return {"total": _r((nav[-1] / nav[0] - 1) * 100, 1), "cagr": _r(((nav[-1] / nav[0]) ** (1 / yrs) - 1) * 100, 1),
+            "mdd": _r((nav / np.maximum.accumulate(nav) - 1).min() * 100, 1), "sharpe": _r(sharpe)}
+
+
+def backtest(P, C, universe, concepts, horizons=(5, 10)):
+    """用預設參數重跑每一天的推薦，分「樣本外」與「調規則期間」兩段統計。
+
+    (1) 單筆交易：推薦隔天開盤進場，持有 5/10 日或依出場規則；報酬已扣來回成本。
+    (2) 模擬帳戶：每週最後一個交易日收盤後選股，隔日開盤等權重換股，扣實際換股成本。
+    基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本），以及 0050 買進持有。
+    限制：基本面與消息面沒有歷史資料，回測時不納入；股票清單是目前上市櫃的公司（有倖存者偏差）。
     """
     codes = [x for x in P["c"].columns if x in universe]
     o, h, l, c, v, a = (P[k][codes] for k in ("o", "h", "l", "c", "v", "a"))
@@ -247,7 +299,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), lookback=240):
     sig = ind.sun_signal(h, l, c)
     state = ind.sun_state(sig)
     since = ind.bars_since_signal(ind.sun_flip(sig, state))
-    w_state, _ = ind.asof_period_state(h, l, c, "W")
+    w_state, w_sig = ind.asof_period_state(h, l, c, "W")
     m_state, _ = ind.asof_period_state(h, l, c, "M")
     r = ind.rsi(c)
     ma60 = c.rolling(60).mean()
@@ -267,17 +319,30 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), lookback=240):
         for m in groups[g]:
             M[col[m], gi] = 1
 
-    O, Cl, ST = o.values, c.values, state.values
+    O, Cl = o.values, c.values
     n_days = len(c.index)
+    wk = ind.period_keys(c.index, "W").values
+    week_end = np.append(wk[1:] != wk[:-1], c.index[-1].weekday() == 4)
+    hold_ok = (w_state.values == 1) & (Cl > ma60.values)          # 續抱條件
+    exit_mask = {
+        "hold20": np.zeros_like(Cl, dtype=bool),
+        "sunset": state.values == -1,
+        "w_sunset_close": (w_sig.values == -1) & week_end[:, None],
+        "trend": ~hold_ok & week_end[:, None],
+    }
+    split = pd.Timestamp(TUNE_START)
     maxh = max(horizons)
-    test_days = [d for d in cidx[-lookback:] if c.index.get_loc(d) + maxh < n_days and cidx.get_loc(d) >= WIN]
-    trades = {str(hz): [] for hz in horizons}
-    trades["sunset"], hold_days = [], []
-    bench = {str(hz): [] for hz in horizons}
-    excess10 = []   # (日期, 推薦平均 - 基準)，檢查前後半年穩定度
-    daily = []
+    # 需要 60 日均線與月線暖機
+    test_days = [d for d in cidx if c.index.get_loc(d) + maxh < n_days and cidx.get_loc(d) >= WIN and c.index.get_loc(d) >= 60]
+    PERIODS = ("oos", "is")
+    per = lambda d: "oos" if d < split else "is"
+    trades = {pp: {str(hz): [] for hz in horizons} for pp in PERIODS}
+    bench = {pp: {str(hz): [] for hz in horizons} for pp in PERIODS}
+    ex = {pp: {k: {"ret": [], "excess": [], "hold": [], "open": 0} for k in EXITS} for pp in PERIODS}
+    picks_by_day = {}
     for d in test_days:
         i = c.index.get_loc(d)
+        pp = per(d)
         x = {
             "ret3": ret3.iloc[i].values, "amt3": amt3.iloc[i].values, "base3": base_amt.iloc[i].values * WIN,
             "inst3": inst3.loc[d].values, "avgvol20": avgvol20.iloc[i].values,
@@ -287,65 +352,180 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), lookback=240):
             "t_streak": t_streak.loc[d].values,
         }
         picks = recommend_cross_section(x, M, DEFAULTS)
+        picks_by_day[i] = picks
         entry = O[i + 1]
         valid = ~np.isnan(entry) & (avgvol20.iloc[i].values >= DEFAULTS["min_vol"])
-        row = {"date": d.strftime("%Y-%m-%d"), "n": int(len(picks))}
         for hz in horizons:
             gross = (Cl[i + hz] / entry - 1) * 100
             gv = gross[valid & ~np.isnan(gross)]
-            b = float(gv.mean()) if len(gv) else np.nan
             if len(gv):
-                bench[str(hz)].append(b)
+                bench[pp][str(hz)].append(float(gv.mean()))
             pr = gross[picks]
-            pr = pr[~np.isnan(pr)]
-            trades[str(hz)].extend((pr - COST).tolist())
-            row[f"r{hz}"] = _r(pr.mean() - COST) if len(pr) else None
-            row[f"b{hz}"] = _r(b)
-            if hz == 10 and len(pr) and not np.isnan(b):
-                excess10.append((d, pr.mean() - b))
+            trades[pp][str(hz)].extend((pr[~np.isnan(pr)] - COST).tolist())
+        bench_cache = {}
+
+        def bench_to(k):
+            if k not in bench_cache:
+                br = (Cl[k] / entry - 1) * 100
+                bench_cache[k] = np.nanmean(br[valid]) if valid.any() else np.nan
+            return bench_cache[k]
+
         for j in picks:
             if np.isnan(entry[j]):
                 continue
-            k_end = min(i + MAX_HOLD, n_days - 1)
-            exit_k = next((k for k in range(i + 1, k_end + 1) if ST[k, j] == -1), None)
-            if exit_k is None:
-                if k_end < i + MAX_HOLD:
-                    continue          # 資料不足以判斷出場，略過
-                exit_k = k_end
-            trades["sunset"].append((Cl[exit_k, j] / entry[j] - 1) * 100 - COST)
-            hold_days.append(exit_k - i)
-        daily.append(row)
+            for name, (_, max_hold) in EXITS.items():
+                k_end = min(i + max_hold, n_days - 1)
+                hit = np.nonzero(exit_mask[name][i + 1:k_end + 1, j])[0]
+                if len(hit):
+                    exit_k = i + 1 + hit[0]
+                else:
+                    exit_k = k_end
+                    if k_end < i + max_hold:
+                        ex[pp][name]["open"] += 1   # 尚未出場：以最後收盤價計算（未平倉）
+                gross = (Cl[exit_k, j] / entry[j] - 1) * 100
+                if np.isnan(gross):
+                    continue
+                ex[pp][name]["ret"].append(gross - COST)
+                ex[pp][name]["excess"].append(gross - bench_to(exit_k))
+                ex[pp][name]["hold"].append(exit_k - i)
 
-    def stats(arr, b=None):
-        pr = np.array(arr)
-        if not len(pr):
-            return {"trades": 0}
-        out = {"trades": int(len(pr)), "avg": _r(pr.mean()), "median": _r(np.median(pr)),
-               "win_rate": _r((pr > 0).mean() * 100)}
-        if b:
-            out["bench_avg"] = _r(np.mean(b))
-        return out
+    periods = {}
+    for pp in PERIODS:
+        ds = [d for d in test_days if per(d) == pp]
+        sm = {}
+        for hz in horizons:
+            k = str(hz)
+            sm[k] = _stats(trades[pp][k])
+            if bench[pp][k]:
+                sm[k]["bench_avg"] = _r(np.mean(bench[pp][k]))
+        for name, (label, max_hold) in EXITS.items():
+            e = ex[pp][name]
+            sm[name] = _stats(e["ret"])
+            sm[name].update({"label": label, "max_hold": max_hold, "open": e["open"],
+                             "avg_hold": _r(np.mean(e["hold"])) if e["hold"] else None,
+                             "excess": _r(np.mean(e["excess"])) if e["excess"] else None})
+        periods[pp] = {"from": ds[0].strftime("%Y-%m-%d") if ds else None, "to": ds[-1].strftime("%Y-%m-%d") if ds else None,
+                       "days": len(ds), "summary": sm}
 
-    summary = {k: stats(trades[k], bench[k]) for k in bench}
-    summary["sunset"] = stats(trades["sunset"], bench["10"])
-    summary["sunset"]["avg_hold"] = _r(np.mean(hold_days)) if hold_days else None
-    half = len(excess10) // 2
-    stability = {
-        "first": _r(np.mean([e for _, e in excess10[:half]])) if half else None,
-        "second": _r(np.mean([e for _, e in excess10[half:]])) if half else None,
-        "split": excess10[half][0].strftime("%Y-%m-%d") if half else None,
-    }
+    # ---------- 模擬帳戶 ----------
+    reb_days = [i for i in sorted(picks_by_day) if week_end[i]]
+    etf = P["c"]["0050"].values if "0050" in P["c"] else None
+    liquid = (avgvol20.values >= DEFAULTS["min_vol"])
+    accounts = {}
+    for pp in PERIODS:
+        rb = [i for i in reb_days if per(c.index[i]) == pp]
+        if len(rb) < 4:
+            continue
+        i0, i1 = rb[0], (rb[-1] if pp == "oos" else n_days - 2)
+        if pp == "oos":   # 樣本外接到樣本內開始前
+            nxt = [i for i in reb_days if per(c.index[i]) == "is"]
+            i1 = nxt[0] if nxt else i1
+        days = list(range(i0 + 1, i1 + 1))
+        dates = [c.index[k] for k in days]
+        out = {}
+        for key, buffer in (("weekly", False), ("hold", True)):
+            eq, cur, nav, turns = 1.0, [], [], []
+            pending = None
+            rbset = set(rb)
+            for k in [i0] + days:
+                if pending is not None and k > i0:
+                    new = pending
+                    sold = len(set(cur) - set(new)) / max(len(cur), 1) if cur else 0
+                    bought = len(set(new) - set(cur)) / max(len(new), 1) if new else 0
+                    eq *= 1 - (sold * (0.001425 + 0.003) + bought * 0.001425)
+                    turns.append((sold + bought) / 2)
+                    cur, pending = new, None
+                if k > i0:
+                    if cur and k + 1 < n_days:
+                        rr = O[k + 1, cur] / O[k, cur] - 1
+                        eq *= 1 + float(np.clip(np.nan_to_num(rr), -0.5, 1.0).mean())
+                    nav.append(eq)
+                if k in rbset:
+                    new = [int(j) for j in picks_by_day[k][:PORT_N]]
+                    if buffer:
+                        keep = [j for j in cur if hold_ok[k, j] and liquid[k, j]]
+                        new = keep + [j for j in new if j not in keep]
+                        new = new[:max(PORT_N, len(keep))]
+                    pending = new
+            m = _nav_metrics([1.0] + nav, [c.index[i0]] + dates)
+            m["turnover"] = _r(np.mean(turns) * 100, 0) if turns else None
+            out[key] = m
+            out[key + "_nav"] = nav
+        # 基準：0050 與流動股等權（開盤到開盤）
+        if etf is not None:
+            e = np.array([etf[k] for k in [i0] + days], dtype=float)
+            out["etf"] = _nav_metrics(e / e[0], [c.index[i0]] + dates)
+            out["etf_nav"] = list(e[1:] / e[0])
+        ew, eq = [], 1.0
+        for k in days:
+            if k + 1 < n_days:
+                rr = O[k + 1] / O[k] - 1
+                ok = liquid[i0] & ~np.isnan(rr)
+                eq *= 1 + float(np.clip(rr[ok], -0.5, 1.0).mean()) if ok.any() else 1
+            ew.append(eq)
+        out["ew"] = _nav_metrics([1.0] + ew, [c.index[i0]] + dates)
+        # 曲線只保留每週一點，減少檔案大小
+        step = [n for n, k in enumerate(days) if week_end[k] or n == len(days) - 1]
+        out["curve"] = {"dates": [dates[n].strftime("%Y-%m-%d") for n in step],
+                        **{k: [_r(out[k + "_nav"][n], 4) for n in step] for k in ("weekly", "hold", "etf") if k + "_nav" in out}}
+        for k in ("weekly_nav", "hold_nav", "etf_nav"):
+            out.pop(k, None)
+        out["from"], out["to"] = c.index[i0].strftime("%Y-%m-%d"), dates[-1].strftime("%Y-%m-%d")
+        accounts[pp] = out
+
     return {
-        "from": test_days[0].strftime("%Y-%m-%d") if test_days else None,
-        "to": test_days[-1].strftime("%Y-%m-%d") if test_days else None,
-        "days": len(test_days),
-        "cost": COST,
-        "max_hold": MAX_HOLD,
-        "summary": summary,
-        "stability": stability,
-        "daily": daily,
+        "cost": COST, "tune_start": TUNE_START, "port_n": PORT_N,
+        "periods": periods, "accounts": accounts,
         "note": (f"使用預設參數；推薦隔日開盤進場，報酬已扣來回成本 {COST}%；基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本）。"
-                 "基本面、消息面無歷史資料未納入。"),
+                 "基本面、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
+    }
+
+
+def market_status(P):
+    """大盤趨勢：0050 相對 200 日均線、日週月日出日落，以及模擬 2 倍槓桿的近期報酬。"""
+    if "0050" not in P["c"]:
+        return None
+    o, h, l, c = (P[k][["0050"]] for k in ("o", "h", "l", "c"))
+    s = c["0050"].dropna()
+    if len(s) < 210:
+        return None
+    ma200 = s.rolling(200).mean()
+    above = (s > ma200)[ma200.notna()]
+    flips = above.ne(above.shift()).iloc[1:]
+    last_flip = flips[flips].index[-1] if flips.any() else above.index[0]
+    tf = {"d": ind.timeframe_summary(h, l, c).get("0050")}
+    for f, key in (("W", "w"), ("M", "m")):
+        bars, _ = ind.resample(o, h, l, c, P["v"][["0050"]], f)
+        tf[key] = ind.timeframe_summary(bars["h"], bars["l"], bars["c"]).get("0050")
+    dr = s.pct_change().fillna(0)
+    lev = (1 + 2 * dr - 0.01 / 252).cumprod()
+
+    def ret(series, n):
+        return _r((series.iloc[-1] / series.iloc[-1 - n] - 1) * 100, 1) if len(series) > n else None
+
+    ytd0 = s.index[s.index.year < s.index[-1].year]
+    ytd = {}
+    if len(ytd0):
+        b = ytd0[-1]
+        ytd = {"etf": _r((s.iloc[-1] / s.loc[b] - 1) * 100, 1), "lev": _r((lev.iloc[-1] / lev.loc[b] - 1) * 100, 1)}
+    # 近 2 年：0050 vs 模擬正2 vs 加 200MA 濾網的正2
+    n2 = min(len(s) - 200, 500)
+    seg = dr.iloc[-n2:]
+    filt = above.astype(float).shift(1).reindex(seg.index).fillna(0) > 0
+    lev_f = (1 + (2 * seg - 0.01 / 252) * filt).cumprod()
+    lev2 = (1 + 2 * seg - 0.01 / 252).cumprod()
+    etf2 = (1 + seg).cumprod()
+    mdd = lambda x: _r((x / x.cummax() - 1).min() * 100, 1)
+    return {
+        "code": "0050", "date": s.index[-1].strftime("%Y-%m-%d"), "close": _r(s.iloc[-1]), "ma200": _r(ma200.iloc[-1]),
+        "dist": _r((s.iloc[-1] / ma200.iloc[-1] - 1) * 100), "above": bool(above.iloc[-1]),
+        "since": last_flip.strftime("%Y-%m-%d"), "since_days": int(len(above.loc[last_flip:])),
+        "ma200_up": bool(ma200.iloc[-1] > ma200.iloc[-21]),
+        "tf": tf, "ret20": {"etf": ret(s, 20), "lev": ret(lev, 20)}, "ytd": ytd,
+        "study": {"from": seg.index[0].strftime("%Y-%m-%d"), "to": seg.index[-1].strftime("%Y-%m-%d"),
+                  "etf": {"total": _r((etf2.iloc[-1] - 1) * 100, 1), "mdd": mdd(etf2)},
+                  "lev": {"total": _r((lev2.iloc[-1] - 1) * 100, 1), "mdd": mdd(lev2)},
+                  "lev_f": {"total": _r((lev_f.iloc[-1] - 1) * 100, 1), "mdd": mdd(lev_f)}},
     }
 
 

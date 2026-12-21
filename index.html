@@ -23,6 +23,7 @@
 <main>
   <!-- 族群 -->
   <section id="tab-groups" class="tab active">
+    <div class="panel" id="market"></div>
     <div class="panel">
       <h3>族群熱度權重 <small>（近 3 個交易日，依各項在所有族群中的百分位加權）</small></h3>
       <div class="sliders">
@@ -60,7 +61,9 @@
       </div>
       <p class="hint">固定條件：日級別 3 根內翻日出，或週級別多方（至少一項）。
         分數 = 日出 10 + 週多方 10 + 法人買超 8 + 投信剛開始買 8 + 族群熱度×0.1 + 新聞偏多 5 + 營收連 3 月年增 5。
-        RSI／MACD／布林在回測中沒有幫助（RSI 40~60 甚至較差），已不列入推薦，僅供篩選頁參考。</p>
+        RSI／MACD／布林在回測中沒有幫助（RSI 40~60 甚至較差），已不列入推薦，僅供篩選頁參考。<br>
+        <b>持有規則（重要）</b>：買進後每週五收盤檢查，<b>週級別仍多方且站上季線就續抱</b>，不要每週換成新名單；
+        回測顯示每週全部換股的手續費與證交稅會吃掉所有獲利（樣本外 −28%），改成續抱後為 +30%。表格與自選股的「續抱」欄位即依此規則判斷。</p>
     </div>
     <div class="table-wrap"><table id="t-rec"></table></div>
     <div class="panel" id="backtest"></div>

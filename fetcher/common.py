@@ -15,7 +15,7 @@ RAW_DIR = os.path.join(DATA_DIR, "raw")
 OUT_DIR = os.path.join(DATA_DIR, "out")
 
 HISTORY_YEARS = 3          # 價格歷史長度（Q15：3 年）
-CHIP_DAYS = 260            # 法人資料歷史長度（約 1 年，供回測與連買計算）
+CHIP_DAYS = 760            # 法人資料歷史長度（約 3 年，供回測分「樣本外／調規則期間」兩段驗證）
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 

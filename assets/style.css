@@ -81,3 +81,19 @@ tr.click { cursor: pointer; }
 .help h4 { color: var(--accent); margin: 16px 0 6px; }
 .help p, .help li { color: #cfd8e1; }
 footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 18px; border-top: 1px solid var(--line); }
+
+/* 大盤趨勢 */
+.mk-grid { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 14px; align-items: start; }
+.mk-grid > div > div { margin: 2px 0; }
+.mk-main { border-left: 4px solid var(--line); padding-left: 12px; }
+.mk-main.bull { border-left-color: var(--up); } .mk-main.bear { border-left-color: var(--down); }
+.mk-main .big { font-size: 20px; font-weight: 700; }
+.mk-main.bull .big { color: var(--up); } .mk-main.bear .big { color: var(--down); }
+@media (max-width: 900px) { .mk-grid { grid-template-columns: 1fr; } }
+/* 回測 */
+.bt-h { margin: 14px 0 6px; font-size: 14.5px; }
+.bt-curve { height: 260px; margin-bottom: 10px; }
+.bt-curve-tabs { display: flex; gap: 6px; margin: 4px 0 6px; }
+.bt-curve-tabs .cur { border-color: var(--accent); color: var(--accent); }
+.tag.ok { background: #3a1f24; color: #ff8a8f; }
+.tag.bad { background: #1c3a2a; color: #7de2a5; }
