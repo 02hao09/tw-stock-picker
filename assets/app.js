@@ -124,6 +124,9 @@
     const why = (T(s, "w") || {}).state !== 1 ? "週轉空" : "破季線";
     return `<span class="tag bad" title="${why}">出場（${why}）</span>`;
   }
+  const kdTxt = (t) => (t && isNum(t.k)
+    ? `<span class="${t.k > 80 ? "up" : t.k < 20 ? "down" : ""}">${fmt(t.k, 0)}/${fmt(t.d, 0)}</span>${t.kd_cross === "黃金交叉" ? " ↗" : t.kd_cross === "死亡交叉" ? " ↘" : ""}`
+    : "–");
   const stockLink = (s) => `<a href="#" class="open" data-code="${s.code}" style="color:inherit;text-decoration:none"><b>${s.code}</b> ${esc(s.name)}</a>`;
 
   // 通用排序表格
@@ -366,6 +369,15 @@
       if (f.macd === "turn" && !(isNum(d.hist) && isNum(d.hist_prev) && ((d.hist_prev <= 0 && d.hist > 0) || (d.hist < 0 && d.hist > d.hist_prev)))) return false;
       if (f.macd === "above0" && !(d.dif > 0)) return false;
       if (f.macd === "hist_pos" && !(d.hist > 0)) return false;
+      if (f.kd) {
+        const kx = d.k, dx = d.d;
+        if (!isNum(kx) || !isNum(dx)) return false;
+        if (f.kd === "golden" && d.kd_cross !== "黃金交叉") return false;
+        if (f.kd === "low_golden" && !(d.kd_cross === "黃金交叉" && kx < 30)) return false;
+        if (f.kd === "k_gt_d" && !(kx > dx)) return false;
+        if (f.kd === "low" && !(kx < 20)) return false;
+        if (f.kd === "high" && !(kx > 80)) return false;
+      }
       if (f.boll === "near_mid" && !(isNum(d.pctb) && d.pctb >= 0.4 && d.pctb <= 0.6)) return false;
       if (f.boll && f.boll !== "near_mid" && d.bpos !== f.boll) return false;
       if (f.above_ma20 && !(s.close > s.ma20)) return false;
@@ -390,6 +402,7 @@
     { k: "m", t: "月", v: (s) => (T(s, "m") || {}).state, r: (s) => sunCell(T(s, "m"), "m") },
     { k: "hold", t: "續抱", tip: holdTip, v: (s) => (holdOk(s) ? 1 : 0), r: holdCell },
     { k: "rsi", t: "RSI", v: (s) => (T(s, "d") || {}).rsi, r: (s) => fmt((T(s, "d") || {}).rsi, 0) },
+    { k: "kd", t: "K/D", tip: "KD(9,3,3) 日線", v: (s) => (T(s, "d") || {}).k, r: (s) => kdTxt(T(s, "d")) },
     { k: "hist", t: "MACD柱", v: (s) => (T(s, "d") || {}).hist, r: (s) => sgn((T(s, "d") || {}).hist, 2) },
     { k: "pctb", t: "布林%b", v: (s) => (T(s, "d") || {}).pctb, r: (s) => fmt((T(s, "d") || {}).pctb, 2) },
     { k: "i3", t: "法人3日(張)", v: (s) => s.i3, r: (s) => sgn(s.i3) },
@@ -436,17 +449,20 @@
   function lightsTable(s) {
     const row = (k, label) => {
       const t = T(s, k);
-      if (!t) return `<tr><th>${label}</th><td colspan="4" class="muted">無資料</td></tr>`;
+      if (!t) return `<tr><th>${label}</th><td colspan="5" class="muted">無資料</td></tr>`;
       const ins = (n) => t.insufficient && t.insufficient.includes(n);
       const rsiC = ins("rsi") ? '<span class="muted">資料不足</span>'
         : `<span class="${t.rsi > 70 ? "up" : t.rsi < 30 ? "down" : ""}">${fmt(t.rsi, 1)}${t.rsi > 70 ? " 超買" : t.rsi < 30 ? " 超賣" : ""}</span>`;
       const macdC = ins("macd") ? '<span class="muted">資料不足</span>'
         : `${sgn(t.hist, 2)} ${t.hist > t.hist_prev ? "↑" : "↓"}${t.cross ? ` <span class="tag ${t.cross === "黃金交叉" ? "tech" : ""}">${t.cross}</span>` : ""}`;
+      const kdC = ins("kd") || !isNum(t.k) ? '<span class="muted">資料不足</span>'
+        : `<span class="${t.k > 80 ? "up" : t.k < 20 ? "down" : ""}">${fmt(t.k, 0)} / ${fmt(t.d, 0)}${t.k > 80 ? " 超買" : t.k < 20 ? " 超賣" : ""}</span>`
+          + (t.kd_cross ? ` <span class="tag ${t.kd_cross === "黃金交叉" ? "tech" : ""}">${t.kd_cross}</span>` : "");
       const bbC = ins("boll") ? '<span class="muted">資料不足</span>' : `${t.bpos || "–"} <span class="muted">%b ${fmt(t.pctb, 2)}</span>`;
       const st = t.sig_date ? `<div class="muted" style="font-size:12px">${t.sig_type === 1 ? "翻日出" : "翻日落"} ${t.sig_date}（${t.since} 根前）${t.stamina ? "·續航" + t.stamina : ""}</div>` : "";
-      return `<tr><th>${label}${k !== "d" && D.meta.provisional[k] ? '<span class="badge warn">暫定</span>' : ""}</th><td>${sunCell(t, k)}${st}</td><td>${rsiC}</td><td>${macdC}</td><td>${bbC}</td></tr>`;
+      return `<tr><th>${label}${k !== "d" && D.meta.provisional[k] ? '<span class="badge warn">暫定</span>' : ""}</th><td>${sunCell(t, k)}${st}</td><td>${rsiC}</td><td>${kdC}</td><td>${macdC}</td><td>${bbC}</td></tr>`;
     };
-    return `<table class="lights"><thead><tr><th class="nosort">週期</th><th class="nosort">日出日落</th><th class="nosort">RSI(14)</th><th class="nosort">MACD柱(12,26,9)</th><th class="nosort">布林(20,2)</th></tr></thead>
+    return `<table class="lights"><thead><tr><th class="nosort">週期</th><th class="nosort">日出日落</th><th class="nosort">RSI(14)</th><th class="nosort">KD(9,3,3)</th><th class="nosort">MACD柱(12,26,9)</th><th class="nosort">布林(20,2)</th></tr></thead>
       <tbody>${row("d", "日")}${row("w", "週")}${row("m", "月")}</tbody></table>`;
   }
 
@@ -470,7 +486,7 @@
       <div class="panel" style="margin-top:10px">${lightsTable(s)}
         <p class="hint">${maTxt("月線(20MA)", s.ma20, s.ma20_up, s.close)}　${maTxt("季線(60MA)", s.ma60, s.ma60_up, s.close)}　* 週/月 K 尚未收完為暫定狀態</p></div>
       <div class="tf-switch">K 線：<button data-tf="d" class="on">日</button><button data-tf="w">週</button><button data-tf="m">月</button>
-        <span class="muted" style="margin-left:8px">▲日出（空翻多） ▼日落（多翻空）　虛線為布林通道</span></div>
+        <span class="muted" style="margin-left:8px">▲日出（空翻多） ▼日落（多翻空）　虛線為布林通道　下方依序為成交量、KD(9,3,3)　游標移到 K 棒上可看數值</span></div>
       <div id="chart"></div>
       <div class="d-grid" style="margin-top:12px">
         <div class="panel"><h3>📊 基本面</h3>${kv([
@@ -544,8 +560,10 @@
       upColor: "#ff4d4f", downColor: "#22c55e", borderUpColor: "#ff4d4f", borderDownColor: "#22c55e", wickUpColor: "#ff4d4f", wickDownColor: "#22c55e",
     });
     candle.setData(bars.map(({ v, ...b }) => b));
-    const vol = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" } });
-    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    candle.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.4 } });
+    // 成交量（中段，左側刻度顯示張數）
+    const vol = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
+    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.62, bottom: 0.22 } });
     vol.setData(bars.map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? "rgba(255,77,79,.45)" : "rgba(34,197,94,.45)" })));
     // 布林通道
     const N = 20, mid = [], up = [], lo = [];
@@ -570,8 +588,45 @@
       if (sig) state = sig;
     }
     candle.setMarkers(markers);
-    const show = tf === "d" ? 120 : tf === "w" ? 80 : 36;
-    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - show), to: bars.length + 2 });
+    // KD(9,3,3)（最下方）
+    const kdK = [], kdD = [];
+    let k = 50, d = 50, started = false;
+    for (let i = 0; i < bars.length; i++) {
+      if (i >= 8) {
+        const w = bars.slice(i - 8, i + 1);
+        const hh = Math.max(...w.map((b) => b.high)), ll = Math.min(...w.map((b) => b.low));
+        if (hh > ll) {
+          const rsv = ((bars[i].close - ll) / (hh - ll)) * 100;
+          k = (k * 2) / 3 + rsv / 3; d = (d * 2) / 3 + k / 3; started = true;
+        }
+      }
+      kdK.push(started ? k : null); kdD.push(started ? d : null);
+    }
+    const kdOpt = { priceScaleId: "kd", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
+    const kLine = chart.addLineSeries({ ...kdOpt, color: "#f5a524" });
+    const dLine = chart.addLineSeries({ ...kdOpt, color: "#4ea1ff" });
+    chart.priceScale("kd").applyOptions({ scaleMargins: { top: 0.82, bottom: 0.02 } });
+    kLine.setData(bars.map((b, i) => (kdK[i] == null ? { time: b.time } : { time: b.time, value: kdK[i] })));
+    dLine.setData(bars.map((b, i) => (kdD[i] == null ? { time: b.time } : { time: b.time, value: kdD[i] })));
+    [80, 20].forEach((p) => kLine.createPriceLine({ price: p, color: "#3a4653", lineWidth: 1, lineStyle: 2, axisLabelVisible: false }));
+    // 游標資訊列：OHLC、漲跌、成交量、KD
+    const lg = document.createElement("div");
+    lg.className = "chart-legend";
+    el.appendChild(lg);
+    const show = (i) => {
+      if (i == null || i < 0 || i >= bars.length) i = bars.length - 1;
+      const b = bars[i], prev = bars[i - 1];
+      const ch = prev ? (b.close / prev.close - 1) * 100 : null;
+      const cls = b.close >= b.open ? "up" : "down";
+      lg.innerHTML = `<span class="muted">${typeof b.time === "string" ? b.time : ""}</span>
+        開 <b class="${cls}">${fmt(b.open)}</b> 高 <b class="${cls}">${fmt(b.high)}</b> 低 <b class="${cls}">${fmt(b.low)}</b> 收 <b class="${cls}">${fmt(b.close)}</b>
+        ${pct(ch)}　量 <b>${fmt(b.v, 0)}</b> 張
+        ${kdK[i] != null ? `　<span class="k">K ${fmt(kdK[i], 1)}</span> <span class="d">D ${fmt(kdD[i], 1)}</span>` : ""}`;
+    };
+    show(null);
+    chart.subscribeCrosshairMove((p) => show(p && p.point && p.logical != null ? Math.round(p.logical) : null));
+    const nShow = tf === "d" ? 120 : tf === "w" ? 80 : 36;
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - nShow), to: bars.length + 2 });
   }
 
   // ---------------- 說明 ----------------

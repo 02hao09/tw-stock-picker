@@ -12,9 +12,10 @@ import pandas as pd
 RSI_N = 14
 MACD_FAST, MACD_SLOW, MACD_SIG = 12, 26, 9
 BB_N, BB_K = 20, 2
+KD_N = 9   # KD(9,3,3)：台股常用參數
 STAMINA_BARS = 3
 
-MIN_BARS = {"rsi": RSI_N + 1, "macd": MACD_SLOW + MACD_SIG, "boll": BB_N, "sun": 2}
+MIN_BARS = {"rsi": RSI_N + 1, "macd": MACD_SLOW + MACD_SIG, "boll": BB_N, "kd": KD_N, "sun": 2}
 
 
 # ---------------- 基本指標 ----------------
@@ -33,6 +34,26 @@ def macd(c):
     dif = ema_f - ema_s
     dea = dif.ewm(span=MACD_SIG, adjust=False, min_periods=MACD_SIG).mean()
     return dif, dea, dif - dea
+
+
+def kd(h, l, c):
+    """台股慣用 KD(9,3,3)：RSV = (收盤-9日最低)/(9日最高-9日最低)×100；
+    K = 2/3×前K + 1/3×RSV；D = 2/3×前D + 1/3×K；起始值 50。RSV 無法計算（高低相同）時沿用前值。"""
+    ll = l.rolling(KD_N, min_periods=KD_N).min()
+    hh = h.rolling(KD_N, min_periods=KD_N).max()
+    rsv = ((c - ll) / (hh - ll).replace(0, np.nan) * 100).values
+    K, D = np.full(rsv.shape, np.nan), np.full(rsv.shape, np.nan)
+    k = np.full(rsv.shape[1], 50.0)
+    d = k.copy()
+    started = np.zeros(rsv.shape[1], dtype=bool)
+    for i in range(len(rsv)):
+        ok = ~np.isnan(rsv[i])
+        k = np.where(ok, k * 2 / 3 + rsv[i] / 3, k)
+        d = np.where(ok, d * 2 / 3 + k / 3, d)
+        started |= ok
+        K[i] = np.where(started, k, np.nan)
+        D[i] = np.where(started, d, np.nan)
+    return pd.DataFrame(K, index=c.index, columns=c.columns), pd.DataFrame(D, index=c.index, columns=c.columns)
 
 
 def boll(c):
@@ -141,6 +162,7 @@ def timeframe_summary(h, l, c):
     r = rsi(c)
     dif, dea, hist = macd(c)
     mid, up, lo, pctb = boll(c)
+    kk, dd = kd(h, l, c)
     above = c > mid
     mid_cross = (above & (~above.shift(1, fill_value=False) | ~above.shift(2, fill_value=False)
                           | ~above.shift(3, fill_value=False))).iloc[-1]
@@ -151,8 +173,8 @@ def timeframe_summary(h, l, c):
     def last(df, n=1):
         return df.iloc[-n] if len(df) >= n else pd.Series(np.nan, index=df.columns)
 
-    L = {k: last(x) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist, mid=mid, up=up, lo=lo, pctb=pctb, c=c).items()}
-    P = {k: last(x, 2) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist).items()}
+    L = {k: last(x) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist, mid=mid, up=up, lo=lo, pctb=pctb, c=c, k=kk, d=dd).items()}
+    P = {k: last(x, 2) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist, k=kk, d=dd).items()}
     since_last = since.iloc[-1]
     sig_dates = sig.index
 
@@ -173,6 +195,14 @@ def timeframe_summary(h, l, c):
                 cross = "黃金交叉"
             elif P["dif"][code] >= P["dea"][code] and L["dif"][code] < L["dea"][code]:
                 cross = "死亡交叉"
+
+        kd_cross = None
+        kv = (L["k"][code], L["d"][code], P["k"][code], P["d"][code])
+        if not any(pd.isna(x) for x in kv):
+            if kv[2] <= kv[3] and kv[0] > kv[1]:
+                kd_cross = "黃金交叉"
+            elif kv[2] >= kv[3] and kv[0] < kv[1]:
+                kd_cross = "死亡交叉"
 
         cl, md, u, lw = L["c"][code], L["mid"][code], L["up"][code], L["lo"][code]
         if pd.isna(md):
@@ -199,6 +229,8 @@ def timeframe_summary(h, l, c):
             "cross": cross,
             "bb_mid": _r(md), "bb_up": _r(u), "bb_lo": _r(lw), "pctb": _r(L["pctb"][code], 3),
             "bpos": bpos,
+            "k": _r(L["k"][code], 1), "d": _r(L["d"][code], 1), "k_prev": _r(P["k"][code], 1), "d_prev": _r(P["d"][code], 1),
+            "kd_cross": kd_cross,
             "mid_cross": bool(mid_cross[code]),
             "bars": n,
             "insufficient": insufficient,

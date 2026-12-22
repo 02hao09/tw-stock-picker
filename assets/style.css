@@ -71,7 +71,11 @@ tr.click { cursor: pointer; }
 .tf-switch { display: flex; gap: 6px; margin: 6px 0; align-items: center; }
 .tf-switch button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 12px; cursor: pointer; }
 .tf-switch button.on { border-color: var(--accent); color: var(--accent); }
-#chart { height: 440px; border: 1px solid var(--line); border-radius: 6px; }
+#chart { height: 540px; border: 1px solid var(--line); border-radius: 6px; position: relative; }
+.chart-legend { position: absolute; left: 8px; top: 6px; z-index: 3; font-size: 12.5px; pointer-events: none; line-height: 1.6; background: rgba(15,20,25,.75); padding: 2px 8px; border-radius: 4px; }
+.chart-legend b { color: var(--text); font-weight: 600; }
+.chart-legend .k { color: #f5a524; } .chart-legend .d { color: #4ea1ff; }
+.chart-legend .sub { position: absolute; left: 0; white-space: nowrap; padding: 0 8px; background: rgba(15,20,25,.75); border-radius: 4px; }
 .news-list a { color: var(--blue); text-decoration: none; }
 .news-list li { margin-bottom: 4px; }
 .bt-cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0; }
