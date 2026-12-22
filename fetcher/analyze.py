@@ -1,4 +1,6 @@
 """把原始資料整理成面板，計算個股摘要、族群資金流向與回測。"""
+import json
+import os
 from datetime import date
 
 import numpy as np
@@ -281,13 +283,35 @@ def _nav_metrics(nav, dates):
             "mdd": _r((nav / np.maximum.accumulate(nav) - 1).min() * 100, 1), "sharpe": _r(sharpe)}
 
 
-def backtest(P, C, universe, concepts, horizons=(5, 10)):
+def revenue_panel(rev_dir, index, codes):
+    """月營收年增率（%）的時間面板：第 m 月營收視為第 m+1 月 11 日起才公布（法定期限 10 日），避免偷看未來。"""
+    out = pd.DataFrame(np.nan, index=index, columns=codes)
+    if not os.path.isdir(rev_dir):
+        return out
+    avail = {}
+    for fn in sorted(os.listdir(rev_dir)):
+        if not fn.endswith(".json") or not fn[:6].isdigit():
+            continue
+        y, m = int(fn[:4]), int(fn[4:6])
+        with open(os.path.join(rev_dir, fn), encoding="utf-8") as fh:
+            avail[pd.Timestamp(y + (m == 12), m % 12 + 1, 11)] = json.load(fh)
+    ds = sorted(avail)
+    for i, d in enumerate(ds):
+        end = ds[i + 1] if i + 1 < len(ds) else index[-1] + pd.Timedelta(days=1)
+        mask = (index >= d) & (index < end)
+        if mask.any():
+            out.loc[mask] = pd.Series({k: v.get("yoy") for k, v in avail[d].items()}, dtype=float).reindex(codes).values
+    return out
+
+
+def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
     """用預設參數重跑每一天的推薦，分「樣本外」與「調規則期間」兩段統計。
 
     (1) 單筆交易：推薦隔天開盤進場，持有 5/10 日或依出場規則；報酬已扣來回成本。
     (2) 模擬帳戶：每週最後一個交易日收盤後選股，隔日開盤等權重換股，扣實際換股成本。
     基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本），以及 0050 買進持有。
-    限制：基本面與消息面沒有歷史資料，回測時不納入；股票清單是目前上市櫃的公司（有倖存者偏差）。
+    基本面只套用「營收年增 > 0」（用當時已公布的月營收）；EPS 與消息面沒有歷史資料不納入。
+    股票清單是目前上市櫃的公司（有倖存者偏差）。
     """
     codes = [x for x in P["c"].columns if x in universe]
     o, h, l, c, v, a = (P[k][codes] for k in ("o", "h", "l", "c", "v", "a"))
@@ -310,6 +334,8 @@ def backtest(P, C, universe, concepts, horizons=(5, 10)):
     px = c.reindex(cidx)
     inst3 = (Cx["all"] * px).rolling(WIN).sum() / 1e8
     t_streak = streak_panel(Cx["t"])
+    trust3 = (Cx["t"] * px).rolling(WIN).sum() / 1e8
+    yoy = revenue_panel(rev_dir, c.index, codes) if rev_dir else None
 
     groups = build_groups(universe, concepts, codes)
     gnames = list(groups)
@@ -349,8 +375,10 @@ def backtest(P, C, universe, concepts, horizons=(5, 10)):
             "d_sig_recent": (state.iloc[i].values == 1) & (since.iloc[i].values <= 2),
             "w_state": w_state.iloc[i].values, "m_state": m_state.iloc[i].values,
             "rsi": r.iloc[i].values, "close": c.iloc[i].values, "ma60": ma60.iloc[i].values,
-            "t_streak": t_streak.loc[d].values,
+            "t_streak": t_streak.loc[d].values, "trust3": trust3.loc[d].values,
         }
+        if yoy is not None:
+            x["rev_yoy"] = yoy.iloc[i].values
         picks = recommend_cross_section(x, M, DEFAULTS)
         picks_by_day[i] = picks
         entry = O[i + 1]
@@ -477,7 +505,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10)):
         "cost": COST, "tune_start": TUNE_START, "port_n": PORT_N,
         "periods": periods, "accounts": accounts,
         "note": (f"使用預設參數；推薦隔日開盤進場，報酬已扣來回成本 {COST}%；基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本）。"
-                 "基本面、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
+                 "基本面只套用營收年增>0（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
     }
 
 

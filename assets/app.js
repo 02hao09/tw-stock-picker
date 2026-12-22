@@ -86,9 +86,10 @@
       if (rsi < P.rsi_lo || rsi > P.rsi_hi) continue;
       if (P.fund_filter && !((s.rev_yoy ?? -1) > 0 && (s.eps ?? -1) > 0)) continue;
       const cTrust = s.t_streak >= 1 && s.t_streak <= 3;
+      const cTrust3 = (s.t3_amt ?? 0) > 0;   // 投信 3 日買超：兩段回測都提高勝率，優先（+30）
       const newsPos = (s.news_score ?? 0) > 0;
       const revStreak = (s.rev_yoy_streak ?? 0) >= 3;
-      const score = tSun * 10 + tWeek * 10 + cInst * 8 + cTrust * 8 + lead.heat * 0.1 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0);
+      const score = tSun * 10 + tWeek * 10 + cInst * 8 + cTrust * 8 + lead.heat * 0.1 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0) + (cTrust3 ? 30 : 0);
       const gap = lead.ret3 - s.ret3;
       const reasons = [`<span class="tag hot">${esc(lead.name)} 熱度 ${fmt(lead.heat, 0)}</span>`,
         `<span class="tag hot">${gap >= 0.05 ? `落後族群 ${fmt(gap, 1)}%` : "與族群同步"}</span>`];
@@ -97,6 +98,7 @@
       if (m.state === 1) reasons.push('<span class="tag tech">月級別多方</span>');
       if (isNum(s.ma60) && s.close > s.ma60) reasons.push('<span class="tag tech">站上季線</span>');
       if (cInst) reasons.push(`<span class="tag chip">法人3日買超 ${fmt(s.i3_amt, 2)}億</span>`);
+      if (cTrust3) reasons.push(`<span class="tag chip">投信3日買超 ${fmt(s.t3_amt, 2)}億（優先）</span>`);
       if (cTrust) reasons.push(`<span class="tag chip">投信連買 ${s.t_streak} 日</span>`);
       if (newsPos) reasons.push(`<span class="tag news">新聞偏多 +${s.news_score}</span>`);
       if (revStreak) reasons.push(`<span class="tag fund">營收連 ${streakTxt(s.rev_yoy_streak)} 月年增</span>`);
@@ -643,7 +645,7 @@
     <h4>🚀 族群帶動推薦</h4>
     <p>在熱度前 N 名族群中，找出漲幅沒有超過族群平均、日級別剛翻日出或週級別多方、法人 3 日買超、月級別多方且站上季線的個股，依分數排序。</p>
     <p>規則依歷史資料的因子拆解訂定，並用 3 年資料分兩段驗證（調規則用的近 1 年、規則沒看過的前 2 年）：
-      族群熱度、法人買超、投信剛開始買、週／月多方、站上季線，在兩段期間都有幫助；日級別剛翻日出只在近 1 年有效；
+      族群熱度、法人買超、<b>投信 3 日買超（排序優先）</b>、<b>營收年增 &gt; 0</b>、週／月多方、站上季線，在兩段期間都有幫助；KD、RSI&gt;60、接近 52 週新高只在其中一段有效，不納入；日級別剛翻日出只在近 1 年有效；
       RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。</p>
     <p><b>持有規則</b>：買進後每週五檢查，週級別多方且站上季線就續抱，否則出場。每週全部換成新名單的成本太高，樣本外會由賺轉賠。
       回測採推薦隔日開盤進場並扣除來回交易成本，固定使用預設參數；股票清單為目前上市櫃公司（不含已下市），結果偏樂觀。</p>

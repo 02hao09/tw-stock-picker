@@ -6,6 +6,10 @@
   - 有效：族群熱度、法人 3 日買超、日級別剛翻日出、週級別多方、月級別多方、站上季線、投信剛開始買
   - 無效或反效果（已移出推薦條件，只留在篩選頁參考）：RSI 40~60、MACD 柱翻正/縮腳、布林中軌附近
   - 「落後族群」與否差異不大，預設落後幅度改為 0（只要不比族群平均強即可），網頁上可調
+2026-12 用 3 年資料分「樣本外／調規則期間」兩段驗證後再調整：
+  - 營收年增 > 0（排除地雷）在兩段都有幫助 → 回測也套用（用當時已公布的月營收）
+  - 投信 3 日買超金額 > 0 在兩段都明顯提高勝率 → 分數 +30，等同優先排序
+  - KD、RSI>60、接近 52 週新高只在其中一段有效，不納入
 """
 import numpy as np
 
@@ -47,6 +51,9 @@ def group_heat(ret3, amt3, base3, inst3, M, p):
     return heat, g_ret
 
 
+TRUST_BONUS = 30
+
+
 def recommend_cross_section(x, M, p):
     """回傳被推薦個股的欄位索引（依分數排序）。x 為各欄位的 numpy 陣列。"""
     heat, g_ret = group_heat(x["ret3"], x["amt3"], x["base3"], x["inst3"], M, p)
@@ -84,6 +91,8 @@ def recommend_cross_section(x, M, p):
 
     c_trust = (x["t_streak"] >= 1) & (x["t_streak"] <= 3)
     score = t_sun * 10 + t_week * 10 + c_inst * 8 + c_trust * 8 + best_heat * 0.1
+    if "trust3" in x:   # 投信 3 日買超金額 > 0：優先
+        score = score + (np.nan_to_num(x["trust3"]) > 0) * TRUST_BONUS
     if "news_score" in x:
         score = score + (np.nan_to_num(x["news_score"]) > 0) * 5
     if "rev_streak" in x:

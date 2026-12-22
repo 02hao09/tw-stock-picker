@@ -3,7 +3,7 @@ import os
 import re
 from datetime import date
 
-from common import RAW_DIR, http_get, log, num, read_json, write_json
+from common import HISTORY_YEARS, RAW_DIR, http_get, log, num, read_json, write_json
 
 REV_DIR = os.path.join(RAW_DIR, "revenue")
 
@@ -67,14 +67,16 @@ def _fetch_revenue_month(y, m):
 
 
 def fetch_revenue():
-    months = _months_back(14)
+    # 抓 3 年（供回測用當時的營收年增）；連續年增月數只看最近 14 個月
+    months = _months_back(HISTORY_YEARS * 12 + 2)
     history = {}  # (y,m) -> data
     for i, (y, m) in enumerate(months):
         path = os.path.join(REV_DIR, f"{y}{m:02d}.json")
         cached = read_json(path)
         # 最近兩個月可能還在陸續公布，每次重抓；更早的用快取
         if cached and i >= 2:
-            history[(y, m)] = cached
+            if i < 14:
+                history[(y, m)] = cached
             continue
         try:
             data = _fetch_revenue_month(y, m)
@@ -83,7 +85,8 @@ def fetch_revenue():
             data = cached
         if data:
             write_json(path, data)
-            history[(y, m)] = data
+            if i < 14:
+                history[(y, m)] = data
     if not history:
         return {}
     ordered = sorted(history.keys(), reverse=True)  # 新到舊

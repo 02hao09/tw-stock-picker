@@ -63,7 +63,7 @@ def main():
     log("計算指標、族群與推薦…")
     result = analyze.compute(P, C, universe, concepts, valuation, revenue, epsm, news)
     log("回測中…")
-    result["backtest"] = analyze.backtest(P, C, universe, concepts)
+    result["backtest"] = analyze.backtest(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["market"] = analyze.market_status(P)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
     write_js(os.path.join(OUT_DIR, "data.js"), "DATA", result)
