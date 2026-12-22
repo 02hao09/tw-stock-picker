@@ -359,14 +359,16 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
     split = pd.Timestamp(TUNE_START)
     maxh = max(horizons)
     # 需要 60 日均線與月線暖機
-    test_days = [d for d in cidx if c.index.get_loc(d) + maxh < n_days and cidx.get_loc(d) >= WIN and c.index.get_loc(d) >= 60]
+    # 選股日：每個有法人資料的交易日（含最近幾天，模擬帳戶要用到今天）；單筆統計只用之後還有 maxh 日價格的日子
+    pick_days = [d for d in cidx if cidx.get_loc(d) >= WIN and c.index.get_loc(d) >= 60]
+    test_days = [d for d in pick_days if c.index.get_loc(d) + maxh < n_days]
     PERIODS = ("oos", "is")
     per = lambda d: "oos" if d < split else "is"
     trades = {pp: {str(hz): [] for hz in horizons} for pp in PERIODS}
     bench = {pp: {str(hz): [] for hz in horizons} for pp in PERIODS}
     ex = {pp: {k: {"ret": [], "excess": [], "hold": [], "open": 0} for k in EXITS} for pp in PERIODS}
     picks_by_day = {}
-    for d in test_days:
+    for d in pick_days:
         i = c.index.get_loc(d)
         pp = per(d)
         x = {
@@ -381,6 +383,8 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
             x["rev_yoy"] = yoy.iloc[i].values
         picks = recommend_cross_section(x, M, DEFAULTS)
         picks_by_day[i] = picks
+        if i + maxh >= n_days:
+            continue
         entry = O[i + 1]
         valid = ~np.isnan(entry) & (avgvol20.iloc[i].values >= DEFAULTS["min_vol"])
         for hz in horizons:
@@ -455,9 +459,11 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
             eq, cur, nav, turns = 1.0, [], [], []
             pending = None
             rbset = set(rb)
+            entered = {}   # 持股 -> 買進那天的索引
             for k in [i0] + days:
                 if pending is not None and k > i0:
                     new = pending
+                    entered = {j: entered.get(j, k) for j in new}
                     sold = len(set(cur) - set(new)) / max(len(cur), 1) if cur else 0
                     bought = len(set(new) - set(cur)) / max(len(new), 1) if new else 0
                     eq *= 1 - (sold * (0.001425 + 0.003) + bought * 0.001425)
@@ -475,6 +481,25 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
                         new = keep + [j for j in new if j not in keep]
                         new = new[:max(PORT_N, len(keep))]
                     pending = new
+            if key == "hold" and pp == PERIODS[-1]:
+                # 目前持股（最新一天收盤計算報酬），以及下一次換股的買賣清單
+                last = n_days - 1
+                if pending is None and rb[-1] > i1:   # 今天剛好是週五：今天收盤選股
+                    new = [int(j) for j in picks_by_day[rb[-1]][:PORT_N]]
+                    keep = [j for j in cur if hold_ok[rb[-1], j] and liquid[rb[-1], j]]
+                    pending = (keep + [j for j in new if j not in keep])[:max(PORT_N, len(keep))]
+                out["holdings"] = [{
+                    "code": codes[j], "entry": c.index[entered[j]].strftime("%Y-%m-%d"), "entry_px": _r(O[entered[j], j]),
+                    "close": _r(Cl[last, j]), "ret": _r((Cl[last, j] / O[entered[j], j] - 1) * 100),
+                    "hold_ok": bool(hold_ok[last, j]),
+                } for j in cur]
+                out["holdings"].sort(key=lambda x: x["entry"])
+                out["holdings_asof"] = c.index[last].strftime("%Y-%m-%d")
+                out["last_rebalance"] = c.index[max(r_ for r_ in rb if r_ <= i1)].strftime("%Y-%m-%d")
+                if pending is not None:
+                    out["next"] = {"date": c.index[rb[-1]].strftime("%Y-%m-%d"),
+                                   "buy": [codes[j] for j in pending if j not in cur],
+                                   "sell": [codes[j] for j in cur if j not in pending]}
             m = _nav_metrics([1.0] + nav, [c.index[i0]] + dates)
             m["turnover"] = _r(np.mean(turns) * 100, 0) if turns else None
             out[key] = m

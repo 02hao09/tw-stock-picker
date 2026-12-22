@@ -254,7 +254,23 @@
         return m ? `<td>${pct(m.total, 1)}</td><td>${pct(m.mdd, 1)}</td><td>${isNum(m.turnover) ? m.turnover + "%" : "–"}</td>` : "<td colspan=3>–</td>";
       }).join("") + "</tr>").join("");
 
+    const live = bt.accounts && bt.accounts.is;
+    let holdHtml = "";
+    if (live && live.holdings) {
+      const nm = (c) => (byCode[c] ? `<a href="#" class="open" data-code="${c}" style="color:inherit"><b>${c}</b> ${esc(byCode[c].name)}</a>` : c);
+      const hr = live.holdings.map((x) => `<tr><td class="l">${nm(x.code)}</td><td>${x.entry}</td><td>${fmt(x.entry_px)}</td><td>${fmt(x.close)}</td>
+        <td>${pct(x.ret)}</td><td>${x.hold_ok ? '<span class="tag ok">續抱</span>' : '<span class="tag bad">週五確認後出場</span>'}</td></tr>`).join("");
+      const nx = live.next;
+      holdHtml = `<h4 class="bt-h">📋 模擬帳戶目前持股 <small class="muted">照「每週選股＋續抱」規則操作到 ${live.holdings_asof} 的結果；上次換股決定日 ${live.last_rebalance}（週五收盤後），隔個交易日開盤買賣</small></h4>
+        <div class="table-wrap"><table><thead><tr><th class="nosort l">股票</th><th class="nosort">買進日</th><th class="nosort">買進價(開盤)</th>
+          <th class="nosort">最新收盤</th><th class="nosort">未實現報酬</th><th class="nosort">狀態</th></tr></thead><tbody>${hr || '<tr><td colspan="6" class="muted">目前空手</td></tr>'}</tbody></table></div>
+        ${nx ? `<p>下次換股（${nx.date} 收盤決定）：買進 ${nx.buy.map(nm).join("、") || "無"}；賣出 ${nx.sell.map(nm).join("、") || "無"}</p>` : ""}
+        <p class="hint">怎麼用：每週五收盤後看這張表。「續抱」的繼續拿；顯示「出場」的（週級別轉空或跌破季線）下週一開盤賣掉；
+          空出來的位置，用當天「族群帶動推薦」排名最前面、還沒持有的股票補滿 ${bt.port_n} 檔，每檔金額相同。平日不用動作。</p>`;
+    }
+
     el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>規則是用 ${bt.tune_start} 之後的資料調整的；之前的期間規則沒看過，比較能代表未來的真實表現</small></h3>
+      ${holdHtml}
       <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤等權重買進，扣實際換股成本</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${accHead}</tr><tr>${accSub}</tr></thead><tbody>${accRows}</tbody></table></div>
       <div class="bt-curve-tabs">${ap.map((k, i) => `<button class="ghost ${i === 0 ? "cur" : ""}" data-curve="${k}">${PN[k]}</button>`).join("")}
