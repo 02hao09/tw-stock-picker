@@ -22,6 +22,7 @@ from common import CONFIG_DIR, ROOT, ensure_dir, log
 from holidays import week_done
 from strategy import DEFAULTS, TRUST_BONUS
 
+DATA_VERSION = "exdiv1"   # 計算指標用的資料處理方式有變時更新（exdiv1：K 線還原除權息）
 PATH = os.path.join(ROOT, "track", "picks.jsonl")
 
 
@@ -66,7 +67,7 @@ def rule_id():
     """選股規則指紋：規則、參數或自訂族群有變動時會改變，用來標示「規則變更」。"""
     with open(os.path.join(CONFIG_DIR, "concepts.json"), encoding="utf-8") as fh:
         concepts = json.load(fh)
-    src = json.dumps([DEFAULTS, TRUST_BONUS, concepts], sort_keys=True, ensure_ascii=False) + inspect.getsource(live_picks)
+    src = json.dumps([DEFAULTS, TRUST_BONUS, concepts, DATA_VERSION], sort_keys=True, ensure_ascii=False) + inspect.getsource(live_picks)
     return hashlib.sha1(src.encode()).hexdigest()[:8]
 
 
@@ -89,8 +90,11 @@ def record(result, path=PATH, now=None):
     if head is None:
         lines.append({"started": meta["date"], "account": {"port_n": analyze.PORT_N, **analyze.ACCOUNT}})
     close = {s["code"]: s["close"] for s in result["stocks"]}
+    # 對照組：只用官方產業分類，族群不受 concepts.json 的人工挑選影響
+    official = {**result, "groups": [g for g in result["groups"] if g["type"] == "產業"]}
+    as_rows = lambda ps: [[c, round(sc, 1), close[c]] for c, sc in ps]
     lines.append({"date": meta["date"], "at": now.strftime("%Y-%m-%d %H:%M"), "rule": rule_id(),
-                  "picks": [[c, round(sc, 1), close[c]] for c, sc in live_picks(result)]})
+                  "picks": as_rows(live_picks(result)), "official": as_rows(live_picks(official))})
     ensure_dir(os.path.dirname(path))
     with open(path, "a", encoding="utf-8", newline="\n") as fh:
         for x in lines:
@@ -98,8 +102,10 @@ def record(result, path=PATH, now=None):
     return True
 
 
-def evaluate(P, path=PATH, now=None):
-    """用凍結的名單與實際股價重播帳戶。每週最後交易日收盤決定、下個交易日開盤成交；最新一天以收盤價計算市值。"""
+def evaluate(P, path=PATH, now=None, key="picks"):
+    """用凍結的名單與實際股價重播帳戶。每週最後交易日收盤決定、下個交易日開盤成交；最新一天以收盤價計算市值。
+
+    key：picks＝網頁推薦（含概念股族群）；official＝只用官方產業分類的對照組。"""
     head, snaps = _read(path)
     if head is None:
         return None
@@ -117,19 +123,19 @@ def evaluate(P, path=PATH, now=None):
     ok = {}
     for s in snaps:
         k = pos.get(s["date"])
-        if k is None:
+        if k is None or key not in s:
             continue
         if k == last or pd.Timestamp(s["at"]) < idx[k + 1] + pd.Timedelta(hours=9):
             ok[k] = s
     out = {"started": head["started"], "port_n": n, "snaps": len(snaps),
-           "rules": [s["rule"] for i, s in enumerate(snaps) if i == 0 or s["rule"] != snaps[i - 1]["rule"]],
-           "rule_dates": [s["date"] for i, s in enumerate(snaps) if i == 0 or s["rule"] != snaps[i - 1]["rule"]],
            "latest": snaps[-1], "weeks": [], "holdings": [], "asof": idx[-1].strftime("%Y-%m-%d")}
     first = next((k for k in sorted(ok) if week_end[k]), None)
     if first is None:
         return out
     rb = [k for k in range(first, last + 1) if week_end[k]]
-    picks = {k: [col[x[0]] for x in ok[k]["picks"] if x[0] in col] if k in ok else [] for k in rb}
+    used = [ok[k] for k in rb if k in ok]   # 只看真正用來換股的名單
+    out["rule_changes"] = [b["date"] for a, b in zip(used, used[1:]) if a["rule"] != b["rule"]]
+    picks = {k: [col[x[0]] for x in ok[k][key] if x[0] in col] if k in ok else [] for k in rb}
     w_state, _ = ind.asof_period_state(h, l, c, "W")
     with np.errstate(invalid="ignore"):
         hold_ok = (w_state.values == 1) & (Cl > c.rolling(60).mean().values)
@@ -148,10 +154,10 @@ def evaluate(P, path=PATH, now=None):
         s = ok.get(k)
         out["weeks"].append({
             "date": idx[k].strftime("%Y-%m-%d"), "at": s["at"] if s else None, "bear": bool(bear[k]),
-            "picks": [x[0] for x in s["picks"]][:n] if s else [],
+            "picks": [x[0] for x in s[key]][:n] if s else [],
             "nav": analyze._r((mark[k - first] - 1) * 100), "etf": analyze._r((etf(k) - 1) * 100) if k > first else 0.0})
     out["holdings"] = [{"code": codes[j], "entry": idx[sim["entered"][j]].strftime("%Y-%m-%d"),
-                        "entry_px": analyze._r(O[sim["entered"][j], j]), "close": analyze._r(Cl[last, j]),
+                        "entry_px": analyze._r(O[sim["entered"][j], j] / P["div"].values[sim["entered"][j], j]), "close": analyze._r(Cl[last, j]),
                         "ret": analyze._r((Cl[last, j] / O[sim["entered"][j], j] - 1) * 100)} for j in cur]
     if nav:
         mk = np.array(mark)
@@ -164,4 +170,6 @@ def evaluate(P, path=PATH, now=None):
 def run(result, P):
     if record(result):
         log(f"實盤追蹤：已記錄 {result['meta']['date']} 的推薦名單（track/picks.jsonl）")
-    return evaluate(P)
+    out = evaluate(P)
+    out["official"] = evaluate(P, key="official")
+    return out

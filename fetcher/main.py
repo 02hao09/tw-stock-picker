@@ -14,6 +14,7 @@ import pandas as pd
 
 import analyze
 import daily
+import exdiv
 import fundamentals
 import holidays
 import news as news_mod
@@ -35,6 +36,8 @@ def main():
     chip_dates = weekdays_back(int(CHIP_DAYS * 7 / 5) + 20)
     if not args.skip_fetch:
         holidays.refresh()
+        log("同步除權息資料…")
+        exdiv.refresh()
         log("同步三大法人資料…")
         daily.sync("chip", chip_dates)
         log("同步日 K 資料…（第一次執行會比較久）")
@@ -45,10 +48,13 @@ def main():
     if len(price) < 60:
         log("✖ 價格資料不足 60 個交易日，請再執行一次 update.bat 補抓")
         sys.exit(1)
-    P = analyze.build_price_panel(price)
+    ex = exdiv.load()
+    if not ex:
+        log("⚠ 沒有除權息資料，K 線不會還原權息；請執行一次 update.bat（不加 --skip-fetch）")
+    P = analyze.build_price_panel(price, ex)
     C = analyze.build_chip_panel(chip, P["c"].index, list(P["c"].columns))
     last_date = P["c"].index[-1].date()
-    log(f"還原股票分割／減資等價格斷層：{P['adj_events']} 次")
+    log(f"還原除權息 {P['div_events']} 次、股票分割／減資等價格斷層 {P['adj_events']} 次")
     log(f"價格資料 {len(P['c'])} 個交易日（{P['c'].index[0].date()} ~ {last_date}），法人資料 {len(C['all'])} 日")
 
     fund_cache = os.path.join(RAW_DIR, "fundamentals.json")
@@ -66,7 +72,7 @@ def main():
     log("計算指標、族群與推薦…")
     result = analyze.compute(P, C, universe, concepts, valuation, revenue, epsm, news)
     log("回測中…")
-    result["backtest"] = analyze.backtest(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
+    result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["market"] = analyze.market_status(P)
     result["track"] = track.run(result, P)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
@@ -100,7 +106,7 @@ def main():
                     log(f"  {s_['label']}：平均 {s_['avg']}%、勝率 {s_['win_rate']}%、超額 {s_['excess']}%、平均持有 {s_['avg_hold']} 日")
             acc = bt["accounts"].get(pp)
             if acc:
-                for k, lbl in (("weekly", "每週全換"), ("hold", "每週＋續抱"), ("etf", "0050"), ("ew", "流動股等權")):
+                for k, lbl in (("weekly", "每週全換"), ("hold", "每週＋續抱（含概念股族群，偏樂觀）"), ("official", "每週＋續抱（只用官方產業）"), ("etf", "0050"), ("ew", "流動股等權")):
                     m = acc.get(k)
                     if m:
                         log(f"  模擬帳戶 {lbl}：總報酬 {m['total']}%、最大回撤 {m['mdd']}%")

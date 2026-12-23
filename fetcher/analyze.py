@@ -14,7 +14,7 @@ WIN = 3  # 近 3 個交易日
 
 
 # ---------------- 面板 ----------------
-def build_price_panel(price_by_date):
+def build_price_panel(price_by_date, exdiv=None):
     dates = sorted(price_by_date)
     codes = sorted({c for d in dates for c in price_by_date[d]})
     arr = np.full((6, len(dates), len(codes)), np.nan)
@@ -34,30 +34,42 @@ def build_price_panel(price_by_date):
         P[k] = P[k].where(~no_trade, P["c"]).where(P["c"].notna())
     P["v"] = P["v"].fillna(0).where(P["c"].notna())
     P["a"] = P["a"].fillna(0).where(P["c"].notna())
-    return adjust_corporate_actions(P)
+    return adjust_corporate_actions(P, exdiv)
 
 
 LIMIT_GAP = 0.11   # 台股漲跌幅限制 ±10%，開盤跳空超過 11% 視為分割/減資/面額變更等公司行動
 
 
-def adjust_corporate_actions(P):
-    """把股票分割、減資等造成的價格斷層往前還原，避免回測與日出日落出現假訊號。
+def adjust_corporate_actions(P, exdiv=None):
+    """把除權息、股票分割、減資等造成的價格斷層往前還原，避免回測與日出日落出現假訊號。
 
-    判斷：開盤價相對前收盤跳空超過 ±11%（超出漲跌停），且已上市滿 5 個交易日（新上市前 5 日無漲跌幅限制）。
+    除權息：用交易所公布的參考價比例（exdiv.load()），還原後的報酬等於股利再投入。
+    分割、減資等：開盤價相對前收盤跳空超過 ±11%（超出漲跌停），且已上市滿 5 個交易日（新上市前 5 日無漲跌幅限制）。
     以「當日開盤 ÷ 前日收盤」作為調整比例，套用到之前所有 K 棒（成交量反向調整）。
-    一般除權息（幅度在 10% 內）不調整。
+    P["div"] 是只含除權息的還原係數，還原價 ÷ div ＝ 當時實際看到的價格（分割除外）。
     """
     c, o = P["c"], P["o"]
     gap = o / c.shift(1)
     listed_days = c.notna().cumsum()
     event = ((gap - 1).abs() > LIMIT_GAP) & (listed_days > 5)
-    ratio = gap.where(event, 1.0).fillna(1.0)
+    div = pd.DataFrame(1.0, index=c.index, columns=c.columns)
+    for d, m in (exdiv or {}).items():
+        d = pd.Timestamp(d)
+        if d in div.index:
+            cs = [x for x in m if x in div.columns]
+            div.loc[d, cs] = [m[x] for x in cs]
+    div = div.where(c.shift(1).notna(), 1.0)
+    event &= div == 1   # 有交易所公布的除權息就以它為準
+    split = gap.where(event, 1.0).fillna(1.0)
+    back = lambda r: r.iloc[::-1].cumprod().iloc[::-1].shift(-1).fillna(1.0)
+    P["div"] = back(div)
     # 某日的調整係數 = 之後所有事件比例的乘積
-    factor = ratio.iloc[::-1].cumprod().iloc[::-1].shift(-1).fillna(1.0)
+    factor = back(split) * P["div"]
     for k in ("o", "h", "l", "c"):
         P[k] = P[k] * factor
-    P["v"] = P["v"] / factor
+    P["v"] = P["v"] / back(split.where((div - 1).abs() <= LIMIT_GAP, div))   # 大比例配股也要調整成交量
     P["adj_events"] = int(event.values.sum())
+    P["div_events"] = int((div != 1).values.sum())
     return P
 
 
@@ -421,6 +433,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
             M[col[m], gi] = 1
 
     O, Hi, Lo, Cl = o.values, h.values, l.values, c.values
+    divf = P["div"][codes].values
     n_days = len(c.index)
     wk = ind.period_keys(c.index, "W").values
     week_end = np.append(wk[1:] != wk[:-1], week_done(c.index[-1]))
@@ -554,7 +567,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
                     pending = _plan(rb[-1], cur, picks_by_day, hold_ok, liquid, PORT_N, True,
                                     acc_kw["bear"], acc_kw["bear_n"])
                 out["holdings"] = [{
-                    "code": codes[j], "entry": c.index[entered[j]].strftime("%Y-%m-%d"), "entry_px": _r(O[entered[j], j]),
+                    "code": codes[j], "entry": c.index[entered[j]].strftime("%Y-%m-%d"), "entry_px": _r(O[entered[j], j] / divf[entered[j], j]),
                     "close": _r(Cl[last, j]), "ret": _r((Cl[last, j] / O[entered[j], j] - 1) * 100),
                     "hold_ok": bool(hold_ok[last, j]),
                 } for j in cur]
@@ -608,6 +621,24 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
                  "模擬帳戶：每檔固定 1/10 資金（不足 10 檔的部分放現金）；開盤漲停視為買不到、依排名遞補，開盤跌停賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
                  "基本面只套用營收年增>0（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
     }
+
+
+def backtest_both(P, C, universe, concepts, **kw):
+    """回測，另外附上「只用官方產業分類」的結果。
+
+    config/concepts.json 的概念股族群是事後整理的，拿來回測過去等於提早知道哪些題材會紅，成績會偏高；
+    官方產業分類沒有這個問題，兩者的差距就是可能的高估幅度。
+    """
+    bt = backtest(P, C, universe, concepts, **kw)
+    if not bt:
+        return bt
+    of = backtest(P, C, universe, {}, **kw)
+    for pp, a in bt["accounts"].items():
+        a["official"] = of["accounts"][pp]["hold"]
+        a["curve"]["official"] = of["accounts"][pp]["curve"]["hold"]
+    for pp, info in bt["periods"].items():
+        info["official"] = {k: of["periods"][pp]["summary"][k] for k in ("10", "trend")}
+    return bt
 
 
 def market_bear(P, index, mode="ma200"):
