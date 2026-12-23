@@ -154,7 +154,9 @@
   const kdTxt = (t) => (t && isNum(t.k)
     ? `<span class="${t.k > 80 ? "up" : t.k < 20 ? "down" : ""}">${fmt(t.k, 0)}/${fmt(t.d, 0)}</span>${t.kd_cross === "黃金交叉" ? " ↗" : t.kd_cross === "死亡交叉" ? " ↘" : ""}`
     : "–");
-  const stockLink = (s) => `<a href="#" class="open" data-code="${s.code}" style="color:inherit;text-decoration:none"><b>${s.code}</b> ${esc(s.name)}</a>`;
+  // 處置股：分盤撮合，買賣可能要預收全額款券，實際成交會和「開盤價買賣」差很多
+  const dispTag = (s) => (s.disp ? ` <span class="tag disp" title="處置期間 ${s.disp.from} ~ ${s.disp.to}${s.disp.every ? `，約每 ${esc(s.disp.every)} 分鐘撮合一次` : ""}，下單前請先問券商是否要預收款券">處置到 ${+s.disp.to.slice(5, 7)}/${+s.disp.to.slice(8)}</span>` : "");
+  const stockLink = (s) => `<a href="#" class="open" data-code="${s.code}" style="color:inherit;text-decoration:none"><b>${s.code}</b> ${esc(s.name)}</a>${dispTag(s)}`;
 
   // 通用排序表格
   function renderTable(el, cols, rows, opts = {}) {
@@ -291,6 +293,11 @@
       ? `<div class="rec-bear">⚠ 大盤空頭：0050 ${fmt(mk.close)} 低於 200 日均線 ${fmt(mk.ma200)}（${pct(mk.dist)}）。
           總持股上限 <b>5 檔</b>，已持有 5 檔以上就不買新股；未滿 5 檔才從下表依序補，每檔用資金的 1/10。</div>`
       : "";
+    if (bm) {
+      const nd = rows.filter((r) => r.s.disp).length;
+      if (nd) bm.innerHTML += `<div class="rec-bear">⚠ 下表有 <b>${nd} 檔正在處置</b>：隔幾分鐘才撮合一次，而且可能要先付全額款項，不一定買得到開盤價。回測和實盤追蹤沒有考慮這一點。</div>`;
+      else if (D.meta.disp_ok === false) bm.innerHTML += '<div class="rec-bear">⚠ 這次沒抓到處置股名單，買進前請自行查詢。</div>';
+    }
     renderBacktest();
   }
 
@@ -820,6 +827,7 @@
           持股上限 <b>${pl.bear ? N_BEAR : N_MAX}</b> 檔${pl.bear ? "（0050 在 200 日均線下）" : ""}，續抱 ${pl.keeps.length} 檔、出場 ${pl.sells.length} 檔、可補 ${pl.room} 檔。</p>
         <ul class="todo">${sellHtml}${buyHtml}${sellHtml || buyHtml ? "" : "<li>這次不用買賣。</li>"}</ul>
         ${pl.buys.length < pl.room ? `<p class="hint">可補 ${pl.room} 檔，但只列出 ${pl.buys.length} 檔：符合條件的股票或現金不夠，剩下的先放現金。</p>` : ""}
+        ${pl.buys.some((b) => b.s.disp) ? '<p class="hint">標示「處置」的股票是分盤撮合，可能要先付全額款項。買不到或不想買，可以改買後面的候補。</p>' : ""}
         ${pl.buys.length && pl.backup.length ? `<p>開盤漲停買不到時，依序改買：${pl.backup.map(stockLink).join("、")}</p>` : ""}
         <p>照做之後，現金約剩 <b>${money(pl.cash)}</b> 元。</p>
         <p class="hint">股數用收盤價估算，實際成交價會不同。不到 1 張的部分要用零股下單，盤中零股 9:10 才開始撮合，成交價可能和開盤價有落差；單筆金額很小時，券商最低手續費的影響會變大。</p>`}</div>

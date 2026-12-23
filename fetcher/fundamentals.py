@@ -73,8 +73,9 @@ def fetch_revenue():
     for i, (y, m) in enumerate(months):
         path = os.path.join(REV_DIR, f"{y}{m:02d}.json")
         cached = read_json(path)
-        # 最近兩個月可能還在陸續公布，每次重抓；更早的用快取
-        if cached and i >= 2:
+        # 最近兩個月可能還在陸續公布，每次重抓；更早的用快取。快取若是公布期間抓的（之後很久沒更新），也要重抓一次
+        full = date(y + (m + 1) // 12, (m + 1) % 12 + 1, 1)   # 兩個月後的 1 日，當月營收一定已全部公布
+        if cached and i >= 2 and date.fromtimestamp(os.path.getmtime(path)) >= full:
             if i < 14:
                 history[(y, m)] = cached
             continue
@@ -137,4 +138,27 @@ def fetch_eps_margin():
     except Exception as e:  # noqa: BLE001
         log(f"⚠ 上櫃 EPS/毛利率抓取失敗：{e}")
     log(f"EPS/毛利率：{len(out)} 檔")
+    return out
+
+# ---------------- 處置股 ----------------
+def fetch_disposition(d):
+    """d 日之後仍在處置中的股票 {代號: {from, to, every}}；every 為撮合間隔（分鐘，原文）。抓取失敗回傳 None。"""
+    out = {}
+
+    def put(code, period, text):
+        t = [f"{int(y) + 1911}-{m}-{x}" for y, m, x in re.findall(r"(\d{3})/?(\d{2})/?(\d{2})", period or "")]
+        if len(t) != 2 or t[1] <= d.isoformat():   # 到今天為止的處置，下個交易日已恢復正常
+            return
+        k = re.search(r"約每\s*(.{1,4}?)\s*分鐘", text or "")
+        if code not in out or t[1] > out[code]["to"]:
+            out[code] = {"from": t[0], "to": t[1], "every": k.group(1) if k else None}
+
+    try:
+        for r in http_get("https://openapi.twse.com.tw/v1/announcement/punish", retries=2):
+            put(r["Code"], r["DispositionPeriod"], r["Detail"])
+        for r in http_get("https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", retries=2):
+            put(r["SecuritiesCompanyCode"], r["DispositionPeriod"], r["DisposalCondition"])
+    except Exception as e:  # noqa: BLE001
+        log(f"⚠ 處置股名單抓取失敗，網頁不會標示處置股：{e}")
+        return None
     return out

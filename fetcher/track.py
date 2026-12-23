@@ -91,6 +91,13 @@ def record(result, path=PATH, now=None):
     lines = []
     if head is None:
         lines.append({"started": meta["date"], "account": {"port_n": analyze.PORT_N, **analyze.ACCOUNT}})
+    # 名單記下後就不能改，基本面缺太多時（來源暫時掛掉）寧可先不記，等重跑
+    liquid = [s for s in result["stocks"] if (s["avgvol20"] or 0) >= DEFAULTS["min_vol"]]
+    for k, name in (("eps", "EPS"), ("rev_yoy", "月營收")):
+        have = sum(s.get(k) is not None for s in liquid)
+        if have < 0.9 * len(liquid):
+            log(f"⚠ 實盤追蹤：{name}只抓到 {have}/{len(liquid)} 檔，這次先不記錄名單。請稍後再執行一次 update.bat")
+            return False
     close = {s["code"]: s["close"] for s in result["stocks"]}
     # 對照組：只用官方產業分類，族群不受 concepts.json 的人工挑選影響
     official = {**result, "groups": [g for g in result["groups"] if g["type"] == "產業"]}

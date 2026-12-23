@@ -63,6 +63,7 @@ def adjust_corporate_actions(P, exdiv=None):
     split = gap.where(event, 1.0).fillna(1.0)
     back = lambda r: r.iloc[::-1].cumprod().iloc[::-1].shift(-1).fillna(1.0)
     P["div"] = back(div)
+    P["raw"] = c   # 未還原的收盤價：法人買賣超是原始股數，換算金額要用當時的價格
     # 某日的調整係數 = 之後所有事件比例的乘積
     factor = back(split) * P["div"]
     for k in ("o", "h", "l", "c"):
@@ -165,7 +166,7 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
     chip_ok = len(C["all"]) >= WIN and C["all"].index[-1] == last_date
     chip_amt = {}
     if chip_ok:
-        px = c.reindex(C["all"].index)
+        px = P["raw"][codes].reindex(C["all"].index)
         for k in ("f", "t", "d", "all"):
             chip_amt[k] = (C[k].iloc[-WIN:] * px.iloc[-WIN:]).sum() / 1e8   # 億元
         chip_lots = {k: C[k].iloc[-WIN:].sum() / 1000 for k in ("f", "t", "d", "all")}
@@ -419,7 +420,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     avgvol20 = v.rolling(20).mean() / 1000
     base_amt = a.shift(WIN).rolling(20).mean()
     amt3 = a.rolling(WIN).sum()
-    px = c.reindex(cidx)
+    px = P["raw"][codes].reindex(cidx)
     inst3 = (Cx["all"] * px).rolling(WIN).sum() / 1e8
     t_streak = streak_panel(Cx["t"])
     trust3 = (Cx["t"] * px).rolling(WIN).sum() / 1e8
@@ -729,8 +730,9 @@ def market_status(P):
 def kline_payload(P, code, date_str):
     o, h, l, c, v = (P[k][code].values for k in ("o", "h", "l", "c", "v"))
     ok = ~np.isnan(c)
-    return [[date_str[i], round(o[i], 2), round(h[i], 2), round(l[i], 2), round(c[i], 2), int(v[i] // 1000)]
-            for i in np.nonzero(ok)[0]]
+    i = np.nonzero(ok)[0]
+    px = [np.round(x[i], 2).tolist() for x in (o, h, l, c)]
+    return [list(r) for r in zip([date_str[k] for k in i], *px, (v[i] // 1000).astype(int).tolist())]
 
 
 def today():

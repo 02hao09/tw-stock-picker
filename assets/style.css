@@ -100,6 +100,7 @@ footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 18
 .bt-curve { height: 260px; margin-bottom: 10px; }
 .bt-curve-tabs { display: flex; gap: 6px; margin: 4px 0 6px; }
 .bt-curve-tabs .cur { border-color: var(--accent); color: var(--accent); }
+.tag.disp { background: #4a3a12; color: #ffd35c; font-weight: normal; }
 .tag.ok { background: #3a1f24; color: #ff8a8f; }
 .tag.bad { background: #1c3a2a; color: #7de2a5; }
 button.mini { padding: 2px 8px; font-size: 12px; }

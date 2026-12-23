@@ -61,16 +61,25 @@ def main():
     if args.skip_fetch:
         f = read_json(fund_cache, {})
         valuation, revenue, epsm, news = (f.get(k, {}) for k in ("valuation", "revenue", "epsm", "news"))
+        disp = f.get("disp")
     else:
         log("抓取基本面與新聞…")
         valuation = fundamentals.fetch_valuation(last_date)
         revenue = fundamentals.fetch_revenue()
         epsm = fundamentals.fetch_eps_margin()
         news = news_mod.fetch_news()
-        write_json(fund_cache, {"valuation": valuation, "revenue": revenue, "epsm": epsm, "news": news})
+        disp = fundamentals.fetch_disposition(last_date)
+        # 某個來源暫時抓不到時沿用上次的資料：少了 EPS 或營收，推薦名單會整批消失
+        old = read_json(fund_cache, {})
+        valuation, revenue, epsm = ({**old.get(k, {}), **x} for k, x in (("valuation", valuation), ("revenue", revenue), ("epsm", epsm)))
+        write_json(fund_cache, {"valuation": valuation, "revenue": revenue, "epsm": epsm, "news": news, "disp": disp})
 
     log("計算指標、族群與推薦…")
     result = analyze.compute(P, C, universe, concepts, valuation, revenue, epsm, news)
+    for s in result["stocks"]:   # 處置股只標示，不影響選股
+        if disp and s["code"] in disp:
+            s["disp"] = disp[s["code"]]
+    result["meta"]["disp_ok"] = disp is not None
     log("回測中…")
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["market"] = analyze.market_status(P)

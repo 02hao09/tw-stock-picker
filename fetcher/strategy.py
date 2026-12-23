@@ -78,7 +78,7 @@ def outflow_cross_section(x, M, p):
     out[~((g_inst < 0) & (np.nan_to_num(g_ret) < 0))] = -1
     top = np.argsort(-out, kind="stable")[: OUTFLOW["groups"]]
     top = top[out[top] >= 0]
-    with np.errstate(invalid="ignore"):
+    with np.errstate(invalid="ignore", divide="ignore"):
         ok = ((M[:, top].sum(1) > 0) & (x["ret3"] < 0) & (x["inst3"] < 0) & (x["w_state"] == -1)
               & (x["close"] < x["ma60"]) & (x["avgvol20"] >= p["min_vol"]))
         ratio = np.nan_to_num(-x["inst3"] / x["amt3"])
