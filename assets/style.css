@@ -101,3 +101,4 @@ footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 18
 .bt-curve-tabs .cur { border-color: var(--accent); color: var(--accent); }
 .tag.ok { background: #3a1f24; color: #ff8a8f; }
 .tag.bad { background: #1c3a2a; color: #7de2a5; }
+.rec-bear { margin: 8px 0; padding: 8px 12px; border: 1px solid #b8860b; background: rgba(245,165,36,.12); border-radius: 6px; color: #f5c46b; }

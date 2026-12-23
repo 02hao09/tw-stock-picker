@@ -48,6 +48,7 @@
         <label>熱門族群取前 <input type="number" data-p="top_groups" min="1" max="30"> 名</label>
         <label>落後族群平均至少 <input type="number" data-p="lag_gap" step="0.5"> %</label>
         <label>20日均量 ≥ <input type="number" data-p="min_vol" step="100"> 張</label>
+        <label title="一張金額 = 股價 × 1000">股價 <input type="number" data-p="price_lo" class="s" min="0"> ~ <input type="number" data-p="price_hi" class="s" min="0"> 元 <span class="muted">（0 = 不限）</span></label>
         <label>RSI(日) 介於 <input type="number" data-p="rsi_lo" class="s"> ~ <input type="number" data-p="rsi_hi" class="s"></label>
         <label>顯示前 <input type="number" data-p="top_n" min="5" max="100"> 檔</label>
       </div>
@@ -64,8 +65,11 @@
         「排除地雷」中的營收年增 &gt; 0 經回測驗證有效，建議保持勾選。
         RSI／MACD／布林在回測中沒有幫助（RSI 40~60 甚至較差），已不列入推薦，僅供篩選頁參考。<br>
         <b>持有規則（重要）</b>：買進後每週五收盤檢查，<b>週級別仍多方且站上季線就續抱</b>，不要每週換成新名單；
-        回測顯示每週全部換股的手續費與證交稅會吃掉所有獲利（樣本外 −28%），改成續抱後為 +30%。表格與自選股的「續抱」欄位即依此規則判斷。</p>
+        回測顯示每週全部換股的手續費與證交稅會吃掉所有獲利。表格與自選股的「續抱」欄位即依此規則判斷。<br>
+        <b>大盤濾網</b>：0050 跌破 200 日均線時，總持股上限 5 檔（每檔仍是資金的 1/10，其餘放現金；續抱中的股票不用賣）。
+        開盤就漲停的股票買不到時，依排名往下遞補。</p>
     </div>
+    <div id="rec-market"></div>
     <div class="table-wrap"><table id="t-rec"></table></div>
     <div class="panel" id="backtest"></div>
   </section>
@@ -119,6 +123,7 @@
         <label>搜尋 <input type="text" data-f="q" placeholder="代號或名稱"></label>
         <label>市場 <select data-f="market"><option value="">全部</option><option>上市</option><option>上櫃</option></select></label>
         <label>族群 <select data-f="group"><option value="">全部</option></select></label>
+        <label title="一張金額 = 股價 × 1000">股價 <input type="number" data-f="price_min" class="s" placeholder="元"> ~ <input type="number" data-f="price_max" class="s" placeholder="元"> 元</label>
         <label>20日均量 ≥ <input type="number" data-f="vol_min" placeholder="張"></label>
         <label>3日漲幅 <input type="number" data-f="ret3_min" class="s"> ~ <input type="number" data-f="ret3_max" class="s"> %</label>
         <button id="f-reset" class="ghost">清除條件</button>

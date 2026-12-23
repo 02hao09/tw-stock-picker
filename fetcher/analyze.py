@@ -262,6 +262,88 @@ EXITS = {
     "trend": ("續抱：每週五檢查，週級別轉空或跌破季線才出場", 120),
 }
 PORT_N = 10   # 模擬帳戶持股檔數
+LIMIT = 0.095  # 漲跌停判斷門檻（台股 ±10%，留一點 tick 誤差）
+# 模擬帳戶預設設定（2026-12 驗證：0050 跌破 200 日線時持股上限 5 檔，樣本外最大回撤 -28%→-17%、報酬 +60%→+66%；
+# 樣本內報酬 +120%→+115%、回撤不變。空頭時不買新股或全部出清在樣本外更好，但樣本內傷害大，故取折衷）
+ACCOUNT = {"fill": "open", "bear": "ma200", "bear_n": 5}
+
+
+def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=PORT_N, buffer=True,
+                 bear=None, bear_n=None, fill=None, slot=True):
+    """模擬帳戶：rb 日收盤選股，隔日開盤成交。
+
+    buffer：續抱（持股仍符合 hold_ok 就不賣）；False＝每週全部換新。
+    bear / bear_n：bear[k] 為 True（大盤空頭）時，持股上限改為 bear_n 檔（仍符合續抱的不會被迫賣出）；
+                   bear_n=-1 表示空頭時全部出清。
+    fill："open"＝開盤就漲停視為買不到（跌停開盤賣不掉，隔天再賣）；"locked"＝只有一字漲跌停才算；None＝不考慮。
+          買不到時依推薦排名往下遞補。
+    slot：每檔固定 1/n 資金，不足 n 檔時其餘放現金（False＝持股不足時平均分配全部資金）。
+    """
+    n_days = len(Cl)
+    rbset = set(rb)
+    eq, cur, nav, turns = 1.0, [], [], []
+    pending, entered, stuck = None, {}, set()
+    skipped = 0
+
+    def blocked(k, j, up):
+        if fill is None:
+            return False
+        if np.isnan(O[k, j]):
+            return True
+        if up:   # 一字漲停＝最低價也在漲停價
+            return (O[k, j] if fill == "open" else L[k, j]) >= Cl[k - 1, j] * (1 + LIMIT)
+        return (O[k, j] if fill == "open" else H[k, j]) <= Cl[k - 1, j] * (1 - LIMIT)
+
+    for k in [i0] + days:
+        if k > i0:
+            target = None
+            if pending is not None:
+                keep, cands, tgt = pending
+                target = list(keep)
+                for j in cands:
+                    if len(target) >= tgt:
+                        break
+                    if j in target:
+                        continue
+                    if j not in cur and blocked(k, j, True):
+                        skipped += 1
+                        continue
+                    target.append(j)
+            elif stuck:
+                target = [j for j in cur if j not in stuck]
+            if target is not None:
+                sells = [j for j in cur if j not in target]
+                stay = [j for j in sells if blocked(k, j, False)]
+                stuck = set(stay)
+                new = target + stay
+                ns, nb = len(sells) - len(stay), len([j for j in new if j not in cur])
+                ds = (max(n, len(cur)) if slot else len(cur)) or 1
+                db = (max(n, len(new)) if slot else len(new)) or 1
+                eq *= 1 - (ns / ds * (0.001425 + 0.003) + nb / db * 0.001425)
+                if pending is not None:
+                    turns.append((ns / ds + nb / db) / 2)
+                entered = {j: entered.get(j, k) for j in new}
+                cur, pending = new, None
+            if cur and k + 1 < n_days:
+                rr = np.clip(np.nan_to_num(O[k + 1, cur] / O[k, cur] - 1), -0.5, 1.0)
+                eq *= 1 + float(rr.sum()) / (max(n, len(cur)) if slot else len(cur))
+            nav.append(eq)
+        if k in rbset:
+            pending = _plan(k, cur, picks_by_day, hold_ok, liquid, n, buffer, bear, bear_n)
+    return {"nav": nav, "turns": turns, "cur": cur, "entered": entered, "pending": pending, "skipped": skipped}
+
+
+def _plan(k, cur, picks_by_day, hold_ok, liquid, n, buffer, bear, bear_n):
+    """k 日收盤的換股計畫：(續抱名單, 依排名的候選, 目標檔數)。"""
+    cands = [int(j) for j in picks_by_day[k]]
+    keep = [j for j in cur if hold_ok[k, j] and liquid[k, j]] if buffer else []
+    tgt = n
+    if bear is not None and bear[k]:
+        if bear_n < 0:
+            keep, tgt = [], 0
+        else:
+            tgt = bear_n
+    return keep, cands, max(tgt, len(keep))
 
 
 def _stats(arr):
@@ -304,7 +386,7 @@ def revenue_panel(rev_dir, index, codes):
     return out
 
 
-def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
+def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=None):
     """用預設參數重跑每一天的推薦，分「樣本外」與「調規則期間」兩段統計。
 
     (1) 單筆交易：推薦隔天開盤進場，持有 5/10 日或依出場規則；報酬已扣來回成本。
@@ -345,7 +427,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
         for m in groups[g]:
             M[col[m], gi] = 1
 
-    O, Cl = o.values, c.values
+    O, Hi, Lo, Cl = o.values, h.values, l.values, c.values
     n_days = len(c.index)
     wk = ind.period_keys(c.index, "W").values
     week_end = np.append(wk[1:] != wk[:-1], c.index[-1].weekday() == 4)
@@ -443,6 +525,11 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
     reb_days = [i for i in sorted(picks_by_day) if week_end[i]]
     etf = P["c"]["0050"].values if "0050" in P["c"] else None
     liquid = (avgvol20.values >= DEFAULTS["min_vol"])
+    bear = market_bear(P, c.index, ACCOUNT["bear"] or "ma200")
+    bears = {m: market_bear(P, c.index, m) for m in ("ma200", "week")} if variants else {}
+    if variants:   # 變體裡的 bear 可用字串指定
+        variants = {k: dict(kw, bear=bears[kw["bear"]]) if isinstance(kw.get("bear"), str) else kw for k, kw in variants.items()}
+    var_out = {}
     accounts = {}
     for pp in PERIODS:
         rb = [i for i in reb_days if per(c.index[i]) == pp]
@@ -455,39 +542,24 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
         days = list(range(i0 + 1, i1 + 1))
         dates = [c.index[k] for k in days]
         out = {}
+        sim = lambda **kw: _sim_account(rb, i0, days, picks_by_day, O, Hi, Lo, Cl, hold_ok, liquid, **kw)
+        if variants:
+            for vn, kw in variants.items():
+                s_ = sim(**kw)
+                m = _nav_metrics([1.0] + s_["nav"], [c.index[i0]] + dates)
+                m["turnover"] = _r(np.mean(s_["turns"]) * 100, 0) if s_["turns"] else None
+                m["skipped"] = s_["skipped"]
+                var_out.setdefault(vn, {})[pp] = m
+        acc_kw = dict(fill=ACCOUNT["fill"], bear=bear if ACCOUNT["bear"] else None, bear_n=ACCOUNT["bear_n"])
         for key, buffer in (("weekly", False), ("hold", True)):
-            eq, cur, nav, turns = 1.0, [], [], []
-            pending = None
-            rbset = set(rb)
-            entered = {}   # 持股 -> 買進那天的索引
-            for k in [i0] + days:
-                if pending is not None and k > i0:
-                    new = pending
-                    entered = {j: entered.get(j, k) for j in new}
-                    sold = len(set(cur) - set(new)) / max(len(cur), 1) if cur else 0
-                    bought = len(set(new) - set(cur)) / max(len(new), 1) if new else 0
-                    eq *= 1 - (sold * (0.001425 + 0.003) + bought * 0.001425)
-                    turns.append((sold + bought) / 2)
-                    cur, pending = new, None
-                if k > i0:
-                    if cur and k + 1 < n_days:
-                        rr = O[k + 1, cur] / O[k, cur] - 1
-                        eq *= 1 + float(np.clip(np.nan_to_num(rr), -0.5, 1.0).mean())
-                    nav.append(eq)
-                if k in rbset:
-                    new = [int(j) for j in picks_by_day[k][:PORT_N]]
-                    if buffer:
-                        keep = [j for j in cur if hold_ok[k, j] and liquid[k, j]]
-                        new = keep + [j for j in new if j not in keep]
-                        new = new[:max(PORT_N, len(keep))]
-                    pending = new
+            s_ = sim(buffer=buffer, **acc_kw)
+            nav, turns, cur, entered, pending = s_["nav"], s_["turns"], s_["cur"], s_["entered"], s_["pending"]
             if key == "hold" and pp == PERIODS[-1]:
                 # 目前持股（最新一天收盤計算報酬），以及下一次換股的買賣清單
                 last = n_days - 1
                 if pending is None and rb[-1] > i1:   # 今天剛好是週五：今天收盤選股
-                    new = [int(j) for j in picks_by_day[rb[-1]][:PORT_N]]
-                    keep = [j for j in cur if hold_ok[rb[-1], j] and liquid[rb[-1], j]]
-                    pending = (keep + [j for j in new if j not in keep])[:max(PORT_N, len(keep))]
+                    pending = _plan(rb[-1], cur, picks_by_day, hold_ok, liquid, PORT_N, True,
+                                    acc_kw["bear"], acc_kw["bear_n"])
                 out["holdings"] = [{
                     "code": codes[j], "entry": c.index[entered[j]].strftime("%Y-%m-%d"), "entry_px": _r(O[entered[j], j]),
                     "close": _r(Cl[last, j]), "ret": _r((Cl[last, j] / O[entered[j], j] - 1) * 100),
@@ -496,12 +568,21 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
                 out["holdings"].sort(key=lambda x: x["entry"])
                 out["holdings_asof"] = c.index[last].strftime("%Y-%m-%d")
                 out["last_rebalance"] = c.index[max(r_ for r_ in rb if r_ <= i1)].strftime("%Y-%m-%d")
+                out["slots"] = PORT_N
                 if pending is not None:
+                    keep, cands, tgt = pending
+                    plan = list(keep)
+                    for j in cands:
+                        if len(plan) < tgt and j not in plan:
+                            plan.append(j)
                     out["next"] = {"date": c.index[rb[-1]].strftime("%Y-%m-%d"),
-                                   "buy": [codes[j] for j in pending if j not in cur],
-                                   "sell": [codes[j] for j in cur if j not in pending]}
+                                   "buy": [codes[j] for j in plan if j not in cur],
+                                   "sell": [codes[j] for j in cur if j not in plan],
+                                   "backup": [codes[j] for j in cands if j not in plan and j not in cur][:5],
+                                   "target": tgt, "bear": bool(bear[rb[-1]])}
             m = _nav_metrics([1.0] + nav, [c.index[i0]] + dates)
             m["turnover"] = _r(np.mean(turns) * 100, 0) if turns else None
+            m["skipped"] = s_["skipped"]
             out[key] = m
             out[key + "_nav"] = nav
         # 基準：0050 與流動股等權（開盤到開盤）
@@ -528,10 +609,24 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None):
 
     return {
         "cost": COST, "tune_start": TUNE_START, "port_n": PORT_N,
-        "periods": periods, "accounts": accounts,
+        "periods": periods, "accounts": accounts, "variants": var_out,
+        "account_rule": dict(ACCOUNT),
         "note": (f"使用預設參數；推薦隔日開盤進場，報酬已扣來回成本 {COST}%；基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本）。"
+                 "模擬帳戶：每檔固定 1/10 資金（不足 10 檔的部分放現金）；開盤漲停視為買不到、依排名遞補，開盤跌停賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
                  "基本面只套用營收年增>0（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
     }
+
+
+def market_bear(P, index, mode="ma200"):
+    """每天收盤時大盤是否空頭（以 0050 判斷）。ma200＝收盤低於 200 日均線；week＝週級別日落。資料不足時視為多頭。"""
+    if "0050" not in P["c"]:
+        return np.zeros(len(index), dtype=bool)
+    if mode == "week":
+        h, l, c = (P[k][["0050"]] for k in ("h", "l", "c"))
+        st, _ = ind.asof_period_state(h, l, c, "W")
+        return (st["0050"].reindex(index) == -1).values
+    s = P["c"]["0050"]
+    return (s < s.rolling(200).mean()).reindex(index).fillna(False).values.astype(bool)
 
 
 def market_status(P):

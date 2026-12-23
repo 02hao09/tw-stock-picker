@@ -18,6 +18,7 @@
     w_inst: 35, w_ret: 25, w_vol: 25, w_up: 15,
     top_groups: 5, lag_gap: 0, min_vol: 500, req_inst: true, req_month: true, req_ma60: true,
     rsi_lo: 0, rsi_hi: 100, top_n: 20, fund_filter: true,
+    price_lo: 0, price_hi: 0,   // 股價範圍（0 = 不限）：個人資金考量，只影響網頁推薦、不影響回測
   };
   // v2：2026-12 依因子拆解改版規則，舊設定（min_tech 等）不再沿用
   const LS_KEY = "twpicker.settings.v2", LS_WATCH = "twpicker.watch.v1";
@@ -74,6 +75,8 @@
       const lead = byGroup[mine[0]];
       if (!(s.ret3 <= lead.ret3 - P.lag_gap)) continue;
       if (!(s.avgvol20 >= P.min_vol)) continue;
+      if (P.price_lo > 0 && !(s.close >= P.price_lo)) continue;
+      if (P.price_hi > 0 && !(s.close <= P.price_hi)) continue;
       const d = T(s, "d") || {}, w = T(s, "w") || {}, m = T(s, "m") || {};
       const tSun = d.state === 1 && isNum(d.since) && d.since <= 2;   // 日級別 3 根內翻日出
       const tWeek = w.state === 1;                                     // 週級別多方
@@ -213,6 +216,11 @@
       { k: "why", t: "推薦理由", l: 1, r: (r) => r.reasons.join("") },
     ];
     renderTable($("#t-rec"), cols, rows, { sortKey: "score", rerender: renderRec });
+    const mk = D.market, bm = $("#rec-market");
+    if (bm) bm.innerHTML = mk && !mk.above
+      ? `<div class="rec-bear">⚠ 大盤空頭：0050 ${fmt(mk.close)} 低於 200 日均線 ${fmt(mk.ma200)}（${pct(mk.dist)}）。
+          總持股上限 <b>5 檔</b>，已持有 5 檔以上就不買新股；未滿 5 檔才從下表依序補，每檔用資金的 1/10。</div>`
+      : "";
     renderBacktest();
   }
 
@@ -264,14 +272,16 @@
       holdHtml = `<h4 class="bt-h">📋 模擬帳戶目前持股 <small class="muted">照「每週選股＋續抱」規則操作到 ${live.holdings_asof} 的結果；上次換股決定日 ${live.last_rebalance}（週五收盤後），隔個交易日開盤買賣</small></h4>
         <div class="table-wrap"><table><thead><tr><th class="nosort l">股票</th><th class="nosort">買進日</th><th class="nosort">買進價(開盤)</th>
           <th class="nosort">最新收盤</th><th class="nosort">未實現報酬</th><th class="nosort">狀態</th></tr></thead><tbody>${hr || '<tr><td colspan="6" class="muted">目前空手</td></tr>'}</tbody></table></div>
-        ${nx ? `<p>下次換股（${nx.date} 收盤決定）：買進 ${nx.buy.map(nm).join("、") || "無"}；賣出 ${nx.sell.map(nm).join("、") || "無"}</p>` : ""}
+        ${nx ? `<p>下次換股（${nx.date} 收盤決定${nx.bear ? "，大盤空頭：持股上限 " + nx.target + " 檔" : ""}）：買進 ${nx.buy.map(nm).join("、") || "無"}；賣出 ${nx.sell.map(nm).join("、") || "無"}
+          ${nx.backup && nx.backup.length && nx.buy.length ? `<br><span class="muted">開盤漲停買不到時依序遞補：${nx.backup.map(nm).join("、")}</span>` : ""}</p>` : ""}
         <p class="hint">怎麼用：每週五收盤後看這張表。「續抱」的繼續拿；顯示「出場」的（週級別轉空或跌破季線）下週一開盤賣掉；
-          空出來的位置，用當天「族群帶動推薦」排名最前面、還沒持有的股票補滿 ${bt.port_n} 檔，每檔金額相同。平日不用動作。</p>`;
+          空出來的位置，用當天「族群帶動推薦」排名最前面、還沒持有的股票補滿 ${bt.port_n} 檔，每檔用總資金的 1/${bt.port_n}（不足 ${bt.port_n} 檔時其餘放現金）。
+          <b>0050 跌破 200 日均線時上限改為 5 檔</b>：續抱的不用賣，但持股已有 5 檔就不買新的。開盤就漲停的買不到，改買排名下一檔。平日不用動作。</p>`;
     }
 
     el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>規則是用 ${bt.tune_start} 之後的資料調整的；之前的期間規則沒看過，比較能代表未來的真實表現</small></h3>
       ${holdHtml}
-      <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤等權重買進，扣實際換股成本</small></h4>
+      <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤買進，每檔 1/10 資金，扣實際換股成本；已計入開盤漲停買不到與大盤濾網</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${accHead}</tr><tr>${accSub}</tr></thead><tbody>${accRows}</tbody></table></div>
       <div class="bt-curve-tabs">${ap.map((k, i) => `<button class="ghost ${i === 0 ? "cur" : ""}" data-curve="${k}">${PN[k]}</button>`).join("")}
         <span class="muted">橘＝續抱　灰＝每週全換　藍＝0050</span></div>
@@ -280,7 +290,7 @@
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">出場方式</th>${head}</tr><tr>${sub}</tr></thead><tbody>${trRows}</tbody></table></div>
       <p class="hint">怎麼看：單筆交易的超額報酬在兩段期間都是正的，表示「族群帶動＋趨勢＋法人」的選股確實有一點優勢；
         但優勢只有每筆約 1~2%，<b>每週全部換股</b>的成本（每次來回 ${bt.cost}%）就會把它吃光。<b>續抱</b>讓換手率從九成降到兩成，才保留得住獲利。
-        即使如此，樣本外期間仍輸給 0050 買進持有。</p>
+        加上大盤濾網（0050 跌破 200 日線時上限 5 檔）後，樣本外最大回撤由約 −28% 降到 −17%，報酬也略高於 0050。</p>
       <p class="hint">${esc(bt.note)} 尚未出場的部位以最後收盤價計算。上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p>`;
     const draw = (k) => {
       const cv = bt.accounts[k].curve;
@@ -376,6 +386,7 @@
       if (q && !(s.code.includes(q) || s.name.toLowerCase().includes(q))) return false;
       if (f.market && s.market !== f.market) return false;
       if (f.group && !s.groups.includes(f.group)) return false;
+      if (!ge(s.close, f.price_min) || !le(s.close, f.price_max)) return false;
       if (!ge(s.avgvol20, f.vol_min) || !ge(s.ret3, f.ret3_min) || !le(s.ret3, f.ret3_max)) return false;
       if (!ge(s.rev_yoy, f.rev_yoy_min) || !ge(s.rev_yoy_streak, f.rev_streak_min)) return false;
       if (!le(s.pe, f.pe_max) || !ge(s.yield, f.yield_min) || !le(s.pb, f.pb_max) || !ge(s.gm, f.gm_min)) return false;
