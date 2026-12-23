@@ -1,5 +1,5 @@
 /* 台股選股系統前端。資料由 fetcher/main.py 產生的 data/out/data.js 提供（window.DATA）。
- * ⚠ computeHeat / recommend 的規則必須與 fetcher/strategy.py 保持一致（回測用 Python 版）。
+ * ⚠ computeHeat / recommend / computeOutflow / outflowStocks 的規則必須與 fetcher/strategy.py 保持一致（回測用 Python 版）。
  */
 (function () {
   "use strict";
@@ -18,6 +18,7 @@
     w_inst: 35, w_ret: 25, w_vol: 25, w_up: 15,
     top_groups: 5, lag_gap: 0, min_vol: 500, req_inst: true, req_month: true, req_ma60: true,
     rsi_lo: 0, rsi_hi: 100, top_n: 20, fund_filter: true,
+    out_groups: 5, out_month: false,   // 資金流出頁
     price_lo: 0, price_hi: 0,   // 股價範圍（0 = 不限）：個人資金考量，只影響網頁推薦、不影響回測
   };
   // v2：2026-12 依因子拆解改版規則，舊設定（min_tech 等）不再沿用
@@ -111,6 +112,27 @@
     return out.slice(0, limit);
   }
 
+  // ---------------- 資金流出（規則同 fetcher/strategy.py 的 outflow_cross_section） ----------------
+  function computeOutflow() {
+    const neg = (x) => (isNum(x) ? -x : NaN);
+    const inst = pctRank(G.map((g) => -(g.i3_amt ?? 0)));
+    const ret = pctRank(G.map((g) => neg(g.ret3)));
+    const vol = pctRank(G.map((g) => g.vol_ratio));
+    const dn = pctRank(G.map((g) => neg(g.up_ratio)));
+    const ws = P.w_inst + P.w_ret + P.w_vol + P.w_up || 1;
+    G.forEach((g, i) => {
+      g.out = (inst[i] * P.w_inst + ret[i] * P.w_ret + vol[i] * P.w_vol + dn[i] * P.w_up) / ws;
+    });
+    return G.filter((g) => (g.i3_amt ?? 0) < 0 && g.ret3 < 0).sort((a, b) => b.out - a.out);
+  }
+  const sellRatio = (s) => (isNum(s.i3_amt) && s.amt3 > 0 ? (-s.i3_amt / s.amt3) * 100 : NaN);   // 法人 3 日賣超 ÷ 3 日成交金額 %
+  function outflowStocks(top) {
+    const ids = new Set(top.map((g) => g.id));
+    return S.filter((s) => s.groups.some((g) => ids.has(g)) && s.ret3 < 0 && s.i3_amt < 0 && (T(s, "w") || {}).state === -1
+      && isNum(s.ma60) && s.close < s.ma60 && s.avgvol20 >= P.min_vol && (!P.out_month || (T(s, "m") || {}).state === -1))
+      .sort((a, b) => sellRatio(b) - sellRatio(a));
+  }
+
   // ---------------- 顯示元件 ----------------
   function sunCell(tf, key) {
     if (!tf) return '<span class="muted">–</span>';
@@ -196,6 +218,54 @@
         renderScreen();
       })
     );
+  }
+
+  // ---------------- 資金流出頁 ----------------
+  function renderOut() {
+    const all = computeOutflow(), top = all.slice(0, P.out_groups), rows = outflowStocks(top);
+    const rank = Object.fromEntries(top.map((g, i) => [g.id, i]));
+    const gcols = [
+      { k: "rank", t: "#", r: (g) => all.indexOf(g) + 1 },
+      { k: "name", t: "族群", l: 1, v: (g) => g.name, r: (g) => `<b>${esc(g.name)}</b> <span class="muted">${g.type}·${g.n}檔</span>` },
+      { k: "out", t: "流出強度", v: (g) => g.out, r: (g) => `<span class="heatbar cold" style="width:${g.out * 0.6}px"></span>${fmt(g.out, 0)}` },
+      { k: "ret3", t: "3日均漲跌", v: (g) => g.ret3, r: (g) => pct(g.ret3) },
+      { k: "dn", t: "未上漲家數比", v: (g) => 1 - g.up_ratio, r: (g) => fmt((1 - g.up_ratio) * 100, 0) + "%" },
+      { k: "vol", t: "量能倍數", tip: "近3日成交金額 ÷ 前20日均額×3", v: (g) => g.vol_ratio, r: (g) => fmt(g.vol_ratio) + "x" },
+      { k: "inst", t: "法人3日(億)", v: (g) => g.i3_amt, r: (g) => sgn(g.i3_amt, 2) },
+      { k: "f", t: "外資", v: (g) => g.f3_amt, r: (g) => sgn(g.f3_amt, 2) },
+      { k: "t", t: "投信", v: (g) => g.t3_amt, r: (g) => sgn(g.t3_amt, 2) },
+      { k: "d", t: "自營", v: (g) => g.d3_amt, r: (g) => sgn(g.d3_amt, 2) },
+      { k: "lead", t: "領跌股（3日漲跌）", l: 1, r: (g) => g.members.slice(-4).reverse().map((c) => byCode[c]).filter(Boolean).map((s) => `${stockLink(s)} ${pct(s.ret3, 1)}`).join("　") },
+    ];
+    renderTable($("#t-outg"), gcols, top, { sortKey: "out", rerender: renderOut });
+    const cols = [
+      { k: "code", t: "股票", l: 1, v: (s) => s.code, r: stockLink },
+      { k: "close", t: "收盤", v: (s) => s.close, r: (s) => fmt(s.close) },
+      { k: "ret3", t: "3日漲跌", v: (s) => s.ret3, r: (s) => pct(s.ret3) },
+      { k: "ret20", t: "20日漲跌", v: (s) => s.ret20, r: (s) => pct(s.ret20) },
+      { k: "ma60", t: "距季線", v: (s) => s.close / s.ma60 - 1, r: (s) => pct((s.close / s.ma60 - 1) * 100, 1) },
+      { k: "inst", t: "法人3日(億)", v: (s) => s.i3_amt, r: (s) => sgn(s.i3_amt, 2) },
+      { k: "ratio", t: "賣超佔成交比", tip: "法人 3 日賣超金額 ÷ 3 日成交金額", v: sellRatio, r: (s) => fmt(sellRatio(s), 1) + "%" },
+      { k: "fs", t: "外資", tip: "外資連續買賣超天數", v: (s) => s.f_streak, r: (s) => (s.f_streak < 0 ? `連賣 ${-s.f_streak} 日` : s.f_streak > 0 ? `連買 ${s.f_streak} 日` : "–") },
+      { k: "d", t: "日", r: (s) => sunCell(T(s, "d"), "d") },
+      { k: "w", t: "週", r: (s) => sunCell(T(s, "w"), "w") },
+      { k: "m", t: "月", r: (s) => sunCell(T(s, "m"), "m") },
+      { k: "g", t: "流出族群", l: 1, r: (s) => s.groups.filter((g) => g in rank).sort((a, b) => rank[a] - rank[b]).map((g) => esc(gname(g))).join("、") },
+    ];
+    renderTable($("#t-outs"), cols, rows, { sortKey: "ratio", rerender: renderOut });
+    $("#out-count").textContent = `共 ${rows.length} 檔`;
+    // 持股、自選股有在清單上就提醒
+    const inList = new Set(rows.map((s) => s.code));
+    const hit = (codes) => [...new Set(codes)].filter((c) => inList.has(c)).map((c) => stockLink(byCode[c])).join("、");
+    const h = hit(H.rows.map((r) => r.code)), w = hit(watch);
+    $("#out-mine").innerHTML = h || w ? `<div class="rec-bear">⚠ 你關注的股票在下面的清單裡：${h ? `<br>持股：${h}（要不要賣，以「我的持股」頁的出場判斷為準）` : ""}${w ? `<br>自選股：${w}` : ""}</div>` : "";
+    // 歷史表現（回測固定用預設條件、只用官方產業分類）
+    const bp = (D.backtest || {}).periods || {}, ks = ["oos", "is"].filter((k) => bp[k] && (bp[k].official_outflow || {})["20"]);
+    const N = ["5", "10", "20"];
+    $("#out-stat").innerHTML = ks.length ? `<div class="table-wrap"><table><thead><tr><th class="nosort l">上榜後的歷史表現</th>${N.map((n) => `<th class="nosort">${n} 日後下跌</th><th class="nosort">${n} 日後輸給平均</th><th class="nosort">平均差距</th>`).join("")}</tr></thead>
+      <tbody>${ks.map((k) => `<tr><td class="l">${k === "oos" ? "較早期間" : "近一年"}</td>${N.map((n) => { const q = bp[k].official_outflow[n]; return q ? `<td>${fmt(q.down, 0)}%</td><td>${fmt(q.lag, 0)}%</td><td>${pct(q.excess)}</td>` : "<td>–</td><td>–</td><td>–</td>"; }).join("")}</tr>`).join("")}</tbody></table></div>
+      <p class="hint">隔日開盤算起，「平均」是同一天所有流動股的平均，未計交易成本，只用官方產業分類。上榜後有較多股票表現輸給平均，但真正下跌的只有一半左右，差距也小到可能只是運氣。
+        <b>所以適合用來避免買進、檢查手上持股，不適合拿來放空，也不代表已經跌夠可以撿便宜。</b></p>` : "";
   }
 
   // ---------------- 推薦頁 ----------------
@@ -719,7 +789,7 @@
     return { bear, sells, keeps, total, slot, target, room, buys, backup, cash, value };
   }
 
-  const REC_KEYS = Object.keys(DEFAULTS).filter((k) => k !== "top_n");
+  const REC_KEYS = Object.keys(DEFAULTS).filter((k) => k !== "top_n" && !k.startsWith("out_"));
   function renderHold() {
     const pl = holdPlan(), el = $("#hold-body");
     const custom = REC_KEYS.some((k) => P[k] !== DEFAULTS[k]);
@@ -880,6 +950,8 @@
       RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。</p>
     <p><b>持有規則</b>：買進後每週五檢查，週級別多方且站上季線就續抱，否則出場。每週全部換成新名單的成本太高，較早期間會由賺轉賠。
       回測採推薦隔日開盤進場並扣除來回交易成本，固定使用預設參數；股票清單為目前上市櫃公司（不含已下市），結果偏樂觀。</p>
+    <h4>📉 資金流出</h4>
+    <p>族群帶動推薦的反向版：找出法人賣超且下跌的族群，再列出其中週級別轉空、跌破季線的個股。用來避開弱勢股和檢查持股；歷史資料看不出放空能穩定獲利。</p>
     <h4>🧭 大盤趨勢</h4>
     <p>以 0050 是否站上 200 日均線判斷長期趨勢。近 2 年資料中，0050 買進持有勝過大多數選股策略；
       若想放大報酬可考慮正2，搭配「跌破 200 日線改持現金」降低回撤。這是核心部位的參考，個股推薦適合作為小比例的衛星部位。</p>
@@ -900,6 +972,7 @@
     $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
     if (name === "rec" && btRedraw) btRedraw();
+    if (name === "out") renderOut();     // 權重、持股、自選股可能剛改過
     if (name === "hold") renderHold();   // 推薦條件可能剛改過
   }
   $$("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
@@ -924,11 +997,17 @@
     if (inp.type === "checkbox") inp.checked = !!P[k]; else inp.value = P[k];
     inp.addEventListener("change", () => {
       P[k] = inp.type === "checkbox" ? inp.checked : Number(inp.value);
-      save(); renderRec();
+      save(); renderRec(); renderOut();
     });
   });
+  $("#o-reset").addEventListener("click", () => {
+    ["out_groups", "out_month"].forEach((k) => (P[k] = DEFAULTS[k]));
+    save();
+    $$('[data-p^="out_"]').forEach((inp) => { if (inp.type === "checkbox") inp.checked = P[inp.dataset.p]; else inp.value = P[inp.dataset.p]; });
+    renderOut();
+  });
   $("#p-reset").addEventListener("click", () => {
-    Object.keys(DEFAULTS).filter((k) => !k.startsWith("w_")).forEach((k) => (P[k] = DEFAULTS[k]));
+    Object.keys(DEFAULTS).filter((k) => !k.startsWith("w_") && !k.startsWith("out_")).forEach((k) => (P[k] = DEFAULTS[k]));
     save();
     $$("[data-p]").forEach((inp) => { if (inp.type === "checkbox") inp.checked = !!P[inp.dataset.p]; else inp.value = P[inp.dataset.p]; });
     renderRec();
@@ -957,6 +1036,7 @@
   renderMarket();
   renderGroups();
   renderRec();
+  renderOut();
   renderScreen();
   renderWatch();
   renderHold();

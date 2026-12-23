@@ -8,7 +8,7 @@ import pandas as pd
 
 import indicators as ind
 from holidays import month_done, week_done, week_last
-from strategy import DEFAULTS, recommend_cross_section
+from strategy import DEFAULTS, outflow_cross_section, recommend_cross_section
 
 WIN = 3  # 近 3 個交易日
 
@@ -225,7 +225,7 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
             "ret3": _r(float(np.mean(r3))), "ret3_med": _r(float(np.median(r3))),
             "up_ratio": _r(sum(1 for x in r3 if x > 0) / len(ms), 3),
             "amt3": _r(amt), "vol_ratio": _r(amt / base) if base else None,
-            "members": [m["code"] for m in sorted(ms, key=lambda m: -(m["ret3"] or -999))],
+            "members": [m["code"] for m in sorted(ms, key=lambda m: -m["ret3"])],
         }
         if chip_ok:
             for k in ("f3_amt", "t3_amt", "d3_amt", "i3_amt"):
@@ -266,6 +266,7 @@ EXITS = {
     "w_sunset_close": ("週級別日落（週 K 收完確認）", 60),
     "trend": ("續抱：每週五檢查，週級別轉空或跌破季線才出場", 120),
 }
+OUT_DAYS = (5, 10, 20)   # 資金流出清單的觀察天數
 PORT_N = 10   # 模擬帳戶持股檔數
 LIMIT = 0.095  # 漲跌停判斷門檻（台股 ±10%，留一點 tick 誤差）
 # 模擬帳戶預設設定（2026-12 驗證：0050 跌破 200 日線時持股上限 5 檔，樣本外最大回撤 -28%→-17%、報酬 +60%→+66%；
@@ -456,6 +457,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     bench = {pp: {str(hz): [] for hz in horizons} for pp in PERIODS}
     ex = {pp: {k: {"ret": [], "excess": [], "hold": [], "open": 0} for k in EXITS} for pp in PERIODS}
     picks_by_day = {}
+    outflow = {pp: {hz: {"ret": [], "excess": [], "day": []} for hz in OUT_DAYS} for pp in PERIODS}
     for d in pick_days:
         i = c.index.get_loc(d)
         pp = per(d)
@@ -471,6 +473,16 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
             x["rev_yoy"] = yoy.iloc[i].values
         picks = recommend_cross_section(x, M, DEFAULTS)
         picks_by_day[i] = picks
+        weak = outflow_cross_section(x, M, DEFAULTS)
+        for hz in OUT_DAYS:   # 資金流出清單之後的漲跌：隔日開盤算起，與同日流動股平均比較（未計成本）
+            if len(weak) and i + hz < n_days:
+                gross = (Cl[i + hz] / O[i + 1] - 1) * 100
+                g = gross[weak][~np.isnan(gross[weak])]
+                if len(g):
+                    b_ = np.nanmean(gross[x["avgvol20"] >= DEFAULTS["min_vol"]])
+                    outflow[pp][hz]["ret"].extend(g.tolist())
+                    outflow[pp][hz]["excess"].extend((g - b_).tolist())
+                    outflow[pp][hz]["day"].append(float(g.mean() - b_))
         if i + maxh >= n_days:
             continue
         entry = O[i + 1]
@@ -525,7 +537,11 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
                              "avg_hold": _r(np.mean(e["hold"])) if e["hold"] else None,
                              "excess": _r(np.mean(e["excess"])) if e["excess"] else None})
         periods[pp] = {"from": ds[0].strftime("%Y-%m-%d") if ds else None, "to": ds[-1].strftime("%Y-%m-%d") if ds else None,
-                       "days": len(ds), "summary": sm}
+                       "days": len(ds), "summary": sm,
+                       "outflow": {str(hz): {"n": len(q["ret"]), "days": len(q["day"]), "avg": _r(np.mean(q["ret"])), "excess": _r(np.mean(q["excess"])),
+                                             "down": _r((np.array(q["ret"]) < 0).mean() * 100, 1),
+                                             "lag": _r((np.array(q["excess"]) < 0).mean() * 100, 1)}
+                                   for hz, q in outflow[pp].items() if q["ret"]}}
 
     # ---------- 模擬帳戶 ----------
     reb_days = [i for i in sorted(picks_by_day) if week_end[i]]
@@ -646,6 +662,7 @@ def backtest_both(P, C, universe, concepts, **kw):
         a["curve"]["official"] = of["accounts"][pp]["curve"]["hold"]
     for pp, info in bt["periods"].items():
         info["official"] = {k: of["periods"][pp]["summary"][k] for k in ("10", "trend")}
+        info["official_outflow"] = of["periods"][pp]["outflow"]
     return bt
 
 

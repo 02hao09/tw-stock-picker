@@ -53,6 +53,7 @@ tr.click { cursor: pointer; }
 .sun.fresh { background: rgba(255, 77, 79, .15); border-radius: 4px; padding: 0 4px; }
 .sun.bear.fresh { background: rgba(34, 197, 94, .15); }
 .heatbar { display: inline-block; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #f5a524, #ff4d4f); vertical-align: middle; margin-right: 6px; }
+.heatbar.cold { background: linear-gradient(90deg, #2f6f9f, #22c55e); }
 .pager { display: flex; gap: 6px; justify-content: center; margin-bottom: 20px; }
 .pager button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
 .pager button.cur { border-color: var(--accent); color: var(--accent); }

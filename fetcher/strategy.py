@@ -34,7 +34,8 @@ def pct_rank(x):
     return order / max(len(x) - 1, 1) * 100
 
 
-def group_heat(ret3, amt3, base3, inst3, M, p):
+def group_stats(ret3, amt3, base3, inst3, M):
+    """各族群的 (有效檔數, 平均漲幅, 上漲家數比, 量能倍數, 法人買賣超)。"""
     valid = ~np.isnan(ret3)
     r = np.nan_to_num(ret3)
     cnt = valid.astype(float) @ M
@@ -44,6 +45,11 @@ def group_heat(ret3, amt3, base3, inst3, M, p):
     g_base = np.nan_to_num(base3) @ M
     g_vol = np.where(g_base > 0, g_amt / np.maximum(g_base, 1e-9), np.nan)
     g_inst = np.nan_to_num(inst3) @ M
+    return cnt, g_ret, g_up, g_vol, g_inst
+
+
+def group_heat(ret3, amt3, base3, inst3, M, p):
+    cnt, g_ret, g_up, g_vol, g_inst = group_stats(ret3, amt3, base3, inst3, M)
     wsum = p["w_inst"] + p["w_ret"] + p["w_vol"] + p["w_up"] or 1
     heat = (pct_rank(g_inst) * p["w_inst"] + pct_rank(g_ret) * p["w_ret"]
             + pct_rank(g_vol) * p["w_vol"] + pct_rank(g_up) * p["w_up"]) / wsum
@@ -52,6 +58,32 @@ def group_heat(ret3, amt3, base3, inst3, M, p):
 
 
 TRUST_BONUS = 30
+
+# 資金流出頁：族群帶動推薦的反向版（同 assets/app.js 的 computeOutflow / outflowStocks），權重沿用族群熱度
+OUTFLOW = {"groups": 5}
+
+
+def outflow_cross_section(x, M, p):
+    """資金流出且正在下跌的個股索引，依「法人賣超 ÷ 成交金額」由大到小排序。
+
+    族群：近 3 日法人合計賣超且平均下跌，取流出強度（賣超、跌幅、量能放大、下跌家數比）前 N 名。
+    個股：近 3 日下跌、法人 3 日賣超、週級別空方、收盤在季線下、20 日均量達門檻。
+    """
+    cnt, g_ret, g_up, g_vol, g_inst = group_stats(x["ret3"], x["amt3"], x["base3"], x["inst3"], M)
+    ws = p["w_inst"] + p["w_ret"] + p["w_vol"] + p["w_up"] or 1
+    real = cnt >= 3   # 與網頁相同：成員不足 3 檔的族群不參與排名
+    out = np.full(len(cnt), -1.0)
+    out[real] = (pct_rank(-g_inst[real]) * p["w_inst"] + pct_rank(-g_ret[real]) * p["w_ret"]
+                 + pct_rank(g_vol[real]) * p["w_vol"] + pct_rank(-g_up[real]) * p["w_up"]) / ws
+    out[~((g_inst < 0) & (np.nan_to_num(g_ret) < 0))] = -1
+    top = np.argsort(-out, kind="stable")[: OUTFLOW["groups"]]
+    top = top[out[top] >= 0]
+    with np.errstate(invalid="ignore"):
+        ok = ((M[:, top].sum(1) > 0) & (x["ret3"] < 0) & (x["inst3"] < 0) & (x["w_state"] == -1)
+              & (x["close"] < x["ma60"]) & (x["avgvol20"] >= p["min_vol"]))
+        ratio = np.nan_to_num(-x["inst3"] / x["amt3"])
+    idx = np.nonzero(ok)[0]
+    return idx[np.argsort(-ratio[idx], kind="stable")]
 
 
 def recommend_cross_section(x, M, p):

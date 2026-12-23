@@ -15,6 +15,7 @@
 <nav id="tabs">
   <button data-tab="groups" class="active">🔥 資金流向族群</button>
   <button data-tab="rec">🚀 族群帶動推薦</button>
+  <button data-tab="out">📉 資金流出</button>
   <button data-tab="hold">💼 我的持股</button>
   <button data-tab="track">📒 實盤追蹤</button>
   <button data-tab="screen">🔎 全市場篩選</button>
@@ -74,6 +75,26 @@
     <div id="rec-market"></div>
     <div class="table-wrap"><table id="t-rec"></table></div>
     <div class="panel" id="backtest"></div>
+  </section>
+
+  <!-- 資金流出 -->
+  <section id="tab-out" class="tab">
+    <div class="panel">
+      <h3>資金流出且在下跌的股票 <small>用來避開和檢查持股，不是放空名單</small></h3>
+      <div class="form-grid">
+        <label>流出族群取前 <input type="number" data-p="out_groups" min="1" max="30"> 名</label>
+        <label><input type="checkbox" data-p="out_month"> 只看月級別也轉空的</label>
+        <button id="o-reset" class="ghost">恢復預設</button>
+      </div>
+      <p class="hint"><b>族群</b>：近 3 日法人合計賣超，而且平均下跌。流出強度依法人賣超、跌幅、量能放大、下跌家數比計算，權重和「資金流向族群」頁的滑桿相同。<br>
+        <b>個股</b>：屬於上面的族群，近 3 日下跌、法人 3 日賣超、週級別空方、跌破季線，且 20 日均量達到推薦頁設定的門檻。依「賣超佔成交比」排序，越高代表賣壓越集中在法人。</p>
+      <div id="out-stat"></div>
+    </div>
+    <div id="out-mine"></div>
+    <h4 class="bt-h">資金流出族群</h4>
+    <div class="table-wrap"><table id="t-outg"></table></div>
+    <h4 class="bt-h">下跌中的個股 <small class="muted" id="out-count"></small></h4>
+    <div class="table-wrap"><table id="t-outs"></table></div>
   </section>
 
   <!-- 我的持股 -->
