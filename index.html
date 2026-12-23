@@ -15,6 +15,8 @@
 <nav id="tabs">
   <button data-tab="groups" class="active">🔥 資金流向族群</button>
   <button data-tab="rec">🚀 族群帶動推薦</button>
+  <button data-tab="hold">💼 我的持股</button>
+  <button data-tab="track">📒 實盤追蹤</button>
   <button data-tab="screen">🔎 全市場篩選</button>
   <button data-tab="watch">⭐ 自選股</button>
   <button data-tab="help">❔ 說明</button>
@@ -73,6 +75,31 @@
     <div class="table-wrap"><table id="t-rec"></table></div>
     <div class="panel" id="backtest"></div>
   </section>
+
+  <!-- 我的持股 -->
+  <section id="tab-hold" class="tab">
+    <div id="hold-body"></div>
+    <div class="panel">
+      <h3>現金與持股 <small>只存在這台電腦的瀏覽器，不會上傳</small></h3>
+      <div class="form-grid">
+        <label>可用現金 <input type="number" id="h-cash" min="0" style="width:120px"> 元</label>
+        <button id="h-export" class="ghost">匯出備份</button>
+        <label class="file">匯入備份<input type="file" id="h-import" accept=".json" hidden></label>
+      </div>
+      <div class="form-grid" style="margin-top:10px">
+        <label>股票 <input type="text" id="h-code" placeholder="代號或名稱"></label>
+        <label>買進價 <input type="number" id="h-px" min="0" step="0.01"></label>
+        <label>股數 <input type="number" id="h-n" min="1" placeholder="1張=1000" style="width:100px"></label>
+        <label>買進日 <input type="date" id="h-date"></label>
+        <label><input type="checkbox" id="h-deduct"> 從可用現金扣除</label>
+        <button id="h-add" class="ghost">加入</button>
+      </div>
+      <p id="h-msg" class="hint">原本就有的持股不用勾「從可用現金扣除」；新買進的才勾。</p>
+    </div>
+  </section>
+
+  <!-- 實盤追蹤 -->
+  <section id="tab-track" class="tab"><div id="track"></div></section>
 
   <!-- 篩選 -->
   <section id="tab-screen" class="tab">

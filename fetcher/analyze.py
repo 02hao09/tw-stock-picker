@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 import indicators as ind
+from holidays import month_done, week_done, week_last
 from strategy import DEFAULTS, recommend_cross_section
 
 WIN = 3  # 近 3 個交易日
@@ -131,7 +132,7 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
     for f, key in (("W", "w"), ("M", "m")):
         bars, _ = ind.resample(o, h, l, c, v, f)
         tf[key] = ind.timeframe_summary(bars["h"], bars["l"], bars["c"])
-    provisional = {"w": last_date.weekday() != 4, "m": _month_has_more_weekdays(last_date)}
+    provisional = {"w": not week_done(last_date), "m": not month_done(last_date)}
 
     ma20 = c.rolling(20).mean().iloc[-1]
     ma60 = c.rolling(60).mean().iloc[-1]
@@ -224,20 +225,11 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
         "date": last_date.strftime("%Y-%m-%d"),
         "chip_date": C["all"].index[-1].strftime("%Y-%m-%d") if len(C["all"]) else None,
         "chip_ok": bool(chip_ok),
-        "provisional": provisional,
+        "provisional": provisional, "week_last": week_last(last_date).strftime("%Y-%m-%d"),
         "n_stocks": len(stocks),
         "history_from": c.index[0].strftime("%Y-%m-%d"),
     }
     return {"meta": meta, "stocks": stocks, "groups": group_rows}
-
-
-def _month_has_more_weekdays(d):
-    nd = d + pd.Timedelta(days=1)
-    while nd.month == d.month:
-        if nd.weekday() < 5:
-            return True
-        nd += pd.Timedelta(days=1)
-    return False
 
 
 def _r(x, nd=2):
@@ -253,7 +245,8 @@ def _r(x, nd=2):
 
 # ---------------- 回測 ----------------
 COST = 0.585        # 來回交易成本 %：手續費 0.1425%×2 + 證交稅 0.3%（未計折扣）
-TUNE_START = "2025-12-19"   # 推薦規則是用這天之後的資料調整的；之前的資料對規則來說是「沒看過」的樣本外
+TUNE_START = "2025-12-19"   # 分段日。最初的規則用這天之後的資料訂定，但後來的調整（投信加分、大盤濾網等）
+                            # 兩段都看過才選，所以前段（oos）也不是真正的樣本外；沒看過的資料只有 track.py 的實盤追蹤
 # 出場規則：名稱 -> (說明, 最長持有交易日)
 EXITS = {
     "hold20": ("固定持有 20 日", 20),
@@ -387,7 +380,7 @@ def revenue_panel(rev_dir, index, codes):
 
 
 def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=None):
-    """用預設參數重跑每一天的推薦，分「樣本外」與「調規則期間」兩段統計。
+    """用預設參數重跑每一天的推薦，分「較早期間（oos）」與「近一年（is）」兩段統計。
 
     (1) 單筆交易：推薦隔天開盤進場，持有 5/10 日或依出場規則；報酬已扣來回成本。
     (2) 模擬帳戶：每週最後一個交易日收盤後選股，隔日開盤等權重換股，扣實際換股成本。
@@ -430,7 +423,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     O, Hi, Lo, Cl = o.values, h.values, l.values, c.values
     n_days = len(c.index)
     wk = ind.period_keys(c.index, "W").values
-    week_end = np.append(wk[1:] != wk[:-1], c.index[-1].weekday() == 4)
+    week_end = np.append(wk[1:] != wk[:-1], week_done(c.index[-1]))
     hold_ok = (w_state.values == 1) & (Cl > ma60.values)          # 續抱條件
     exit_mask = {
         "hold20": np.zeros_like(Cl, dtype=bool),

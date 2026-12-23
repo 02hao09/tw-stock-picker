@@ -1,0 +1,61 @@
+"""台股休市日（證交所公開日曆），用來判斷「這週／這個月是否已經沒有交易日」。"""
+import os
+from datetime import date, datetime, timedelta
+
+from common import RAW_DIR, http_get, log, read_json, write_json
+
+_PATH = os.path.join(RAW_DIR, "holidays.json")
+_URL = "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?date={y}0101&response=json"
+_days = None
+
+
+def refresh():
+    """每次更新時重抓今年；明年的日曆 12 月才公布，抓得到就存。失敗時沿用快取。"""
+    global _days
+    cache = read_json(_PATH, {})
+    today = date.today()
+    for y in [today.year] + ([today.year + 1] if today.month == 12 else []):
+        try:
+            j = http_get(_URL.format(y=y), retries=2)
+            if j.get("stat") != "ok" or j.get("queryYear") != y:
+                continue
+            # 日曆裡夾雜「春節前最後交易日」「開始交易日」，那幾天有開市
+            cache[str(y)] = sorted({r[0] for r in j["data"] if "開始交易日" not in r[1] and "最後交易日" not in r[1]})
+        except Exception as e:  # noqa: BLE001
+            log(f"休市日曆 {y} 抓取失敗，沿用快取（{e}）")
+    write_json(_PATH, cache)
+    _days = None
+
+
+def closed(d):
+    global _days
+    if _days is None:
+        _days = {x for v in read_json(_PATH, {}).values() for x in v}
+    return d.weekday() >= 5 or d.strftime("%Y-%m-%d") in _days
+
+
+def week_done(last, now=None):
+    """last（最後一筆資料日）是否為該週最後一個交易日。週五或之前遇到臨時停市時，到了週六也視為結束。"""
+    last = date(last.year, last.month, last.day)
+    sat = last + timedelta(days=5 - last.weekday())
+    if (now or datetime.now()).date() >= sat:
+        return True
+    return all(closed(last + timedelta(days=i)) for i in range(1, (sat - last).days))
+
+
+def week_last(last):
+    """last 所在那週的最後一個交易日（依日曆）。"""
+    d = date(last.year, last.month, last.day)
+    fri = d + timedelta(days=4 - d.weekday())
+    while fri > d and closed(fri):
+        fri -= timedelta(days=1)
+    return fri
+
+
+def month_done(last):
+    d = date(last.year, last.month, last.day) + timedelta(days=1)
+    while d.month == last.month:
+        if not closed(d):
+            return False
+        d += timedelta(days=1)
+    return True

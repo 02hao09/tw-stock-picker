@@ -101,4 +101,11 @@ footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 18
 .bt-curve-tabs .cur { border-color: var(--accent); color: var(--accent); }
 .tag.ok { background: #3a1f24; color: #ff8a8f; }
 .tag.bad { background: #1c3a2a; color: #7de2a5; }
+button.mini { padding: 2px 8px; font-size: 12px; }
+.todo { margin: 8px 0; padding-left: 20px; }
+.todo li { margin: 6px 0; }
+label.file { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 5px 12px; cursor: pointer; }
+label.file:hover { border-color: var(--accent); }
+input[type=date] { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; font: inherit; color-scheme: dark; }
+td.wrap { white-space: normal; min-width: 320px; }
 .rec-bear { margin: 8px 0; padding: 8px 12px; border: 1px solid #b8860b; background: rgba(245,165,36,.12); border-radius: 6px; color: #f5c46b; }

@@ -1,0 +1,167 @@
+"""實盤追蹤：把每次更新當下的推薦名單寫進 track/picks.jsonl，之後只追加、不修改，再用實際股價計算成績。
+
+這是唯一「規則真的沒看過」的資料。原則：
+  - 同一個資料日只記第一次（之後重跑、改規則都不會覆蓋）
+  - 必須在下一個交易日 09:00 開盤前記錄才算數，事後補跑的不採用
+  - 該週最後交易日沒有有效記錄時，那週不買新股（續抱與出場規則照常執行）
+  - 帳戶規則（檔數、大盤濾網、成本）在第一行凍結，之後改程式設定也不影響這裡的計算
+推薦名單用的是網頁的預設條件（含 EPS、新聞、營收連增），live_picks 必須與 assets/app.js 的 recommend 一致。
+"""
+import hashlib
+import inspect
+import json
+import os
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+
+import analyze
+import indicators as ind
+from common import CONFIG_DIR, ROOT, ensure_dir, log
+from holidays import week_done
+from strategy import DEFAULTS, TRUST_BONUS
+
+PATH = os.path.join(ROOT, "track", "picks.jsonl")
+
+
+def live_picks(result, p=DEFAULTS):
+    """網頁預設條件下的推薦名單 [(代號, 分數)]，規則同 assets/app.js 的 computeHeat / recommend。"""
+    G = result["groups"]
+    f = lambda k, na=np.nan: np.array([g.get(k) if g.get(k) is not None else na for g in G], dtype=float)
+    ws = p["w_inst"] + p["w_ret"] + p["w_vol"] + p["w_up"]
+
+    def rank(x):   # 與 JS 的穩定排序一致
+        x = np.where(np.isnan(x), -np.inf, x)
+        out = np.empty(len(x))
+        out[np.argsort(x, kind="stable")] = np.arange(len(x))
+        return out / max(len(x) - 1, 1) * 100
+
+    heat = (rank(f("i3_amt", 0)) * p["w_inst"] + rank(f("ret3")) * p["w_ret"]
+            + rank(f("vol_ratio")) * p["w_vol"] + rank(f("up_ratio")) * p["w_up"]) / ws
+    top = {G[i]["id"]: (heat[i], G[i]["ret3"]) for i in np.argsort(-heat, kind="stable")[: p["top_groups"]]}
+    out = []
+    for s in result["stocks"]:
+        mine = [top[g] for g in s["groups"] if g in top]
+        if not mine or s["ret3"] is None:
+            continue
+        lead_heat, lead_ret = max(mine, key=lambda x: x[0])
+        d, w, m = (s["tf"].get(k) or {} for k in ("d", "w", "m"))
+        t_sun = d.get("state") == 1 and d.get("since") is not None and d["since"] <= 2
+        t_week = w.get("state") == 1
+        inst = (s.get("i3_amt") or 0) > 0
+        if not (s["ret3"] <= lead_ret - p["lag_gap"] and (s["avgvol20"] or 0) >= p["min_vol"] and (t_sun or t_week) and inst
+                and m.get("state") == 1 and s["ma60"] is not None and s["close"] > s["ma60"]
+                and (s.get("rev_yoy") or 0) > 0 and (s.get("eps") or 0) > 0):
+            continue
+        score = (t_sun * 10 + t_week * 10 + 8 + (1 <= (s.get("t_streak") or 0) <= 3) * 8 + lead_heat * 0.1
+                 + ((s.get("news_score") or 0) > 0) * 5 + ((s.get("rev_yoy_streak") or 0) >= 3) * 5
+                 + ((s.get("t3_amt") or 0) > 0) * TRUST_BONUS)
+        out.append((s["code"], float(score)))
+    out.sort(key=lambda x: -x[1])
+    return out[: p["top_n"]]
+
+
+def rule_id():
+    """選股規則指紋：規則、參數或自訂族群有變動時會改變，用來標示「規則變更」。"""
+    with open(os.path.join(CONFIG_DIR, "concepts.json"), encoding="utf-8") as fh:
+        concepts = json.load(fh)
+    src = json.dumps([DEFAULTS, TRUST_BONUS, concepts], sort_keys=True, ensure_ascii=False) + inspect.getsource(live_picks)
+    return hashlib.sha1(src.encode()).hexdigest()[:8]
+
+
+def _read(path):
+    if not os.path.exists(path):
+        return None, []
+    with open(path, encoding="utf-8") as fh:
+        rows = [json.loads(x) for x in fh if x.strip()]
+    return rows[0], rows[1:]
+
+
+def record(result, path=PATH, now=None):
+    """把今天的推薦追加到檔案（同一資料日只記一次；法人資料未到齊不記）。"""
+    now = now or datetime.now()
+    head, snaps = _read(path)
+    meta = result["meta"]
+    if not meta["chip_ok"] or any(s["date"] == meta["date"] for s in snaps):
+        return False
+    lines = []
+    if head is None:
+        lines.append({"started": meta["date"], "account": {"port_n": analyze.PORT_N, **analyze.ACCOUNT}})
+    close = {s["code"]: s["close"] for s in result["stocks"]}
+    lines.append({"date": meta["date"], "at": now.strftime("%Y-%m-%d %H:%M"), "rule": rule_id(),
+                  "picks": [[c, round(sc, 1), close[c]] for c, sc in live_picks(result)]})
+    ensure_dir(os.path.dirname(path))
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        for x in lines:
+            fh.write(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n")
+    return True
+
+
+def evaluate(P, path=PATH, now=None):
+    """用凍結的名單與實際股價重播帳戶。每週最後交易日收盤決定、下個交易日開盤成交；最新一天以收盤價計算市值。"""
+    head, snaps = _read(path)
+    if head is None:
+        return None
+    acc = head["account"]
+    n = acc["port_n"]
+    h, l, c, v = (P[k] for k in ("h", "l", "c", "v"))
+    idx, codes = c.index, list(c.columns)
+    O, H, L, Cl = P["o"].values, h.values, l.values, c.values
+    col = {x: i for i, x in enumerate(codes)}
+    pos = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(idx)}
+    last = len(idx) - 1
+    wk = ind.period_keys(idx, "W").values
+    week_end = np.append(wk[1:] != wk[:-1], week_done(idx[-1], now))
+    # 下一個交易日 09:00 前記錄的才有效
+    ok = {}
+    for s in snaps:
+        k = pos.get(s["date"])
+        if k is None:
+            continue
+        if k == last or pd.Timestamp(s["at"]) < idx[k + 1] + pd.Timedelta(hours=9):
+            ok[k] = s
+    out = {"started": head["started"], "port_n": n, "snaps": len(snaps),
+           "rules": [s["rule"] for i, s in enumerate(snaps) if i == 0 or s["rule"] != snaps[i - 1]["rule"]],
+           "rule_dates": [s["date"] for i, s in enumerate(snaps) if i == 0 or s["rule"] != snaps[i - 1]["rule"]],
+           "latest": snaps[-1], "weeks": [], "holdings": [], "asof": idx[-1].strftime("%Y-%m-%d")}
+    first = next((k for k in sorted(ok) if week_end[k]), None)
+    if first is None:
+        return out
+    rb = [k for k in range(first, last + 1) if week_end[k]]
+    picks = {k: [col[x[0]] for x in ok[k]["picks"] if x[0] in col] if k in ok else [] for k in rb}
+    w_state, _ = ind.asof_period_state(h, l, c, "W")
+    with np.errstate(invalid="ignore"):
+        hold_ok = (w_state.values == 1) & (Cl > c.rolling(60).mean().values)
+        liquid = v.rolling(20).mean().values / 1000 >= DEFAULTS["min_vol"]
+    bear = analyze.market_bear(P, idx, acc["bear"] or "ma200")
+    sim = analyze._sim_account(rb, first, list(range(first + 1, last + 1)), picks, O, H, L, Cl, hold_ok, liquid,
+                               n=n, fill=acc["fill"], bear=bear if acc["bear"] else None, bear_n=acc["bear_n"])
+    nav, cur = list(sim["nav"]), sim["cur"]
+    if nav and cur:   # 模擬以開盤價計值；最新一天補上「開盤→收盤」
+        nav[-1] *= 1 + float(np.nan_to_num(Cl[last, cur] / O[last, cur] - 1).sum()) / max(n, len(cur))
+    e = P["c"]["0050"].values, P["o"]["0050"].values
+    # nav[i] 對應第 first+1+i 日結束後、下一個開盤時的淨值；0050 用同樣的時間點
+    etf = lambda k: (e[1][k + 1] if k < last else e[0][last]) / e[1][first + 1]
+    mark = [1.0] + nav
+    for k in rb:
+        s = ok.get(k)
+        out["weeks"].append({
+            "date": idx[k].strftime("%Y-%m-%d"), "at": s["at"] if s else None, "bear": bool(bear[k]),
+            "picks": [x[0] for x in s["picks"]][:n] if s else [],
+            "nav": analyze._r((mark[k - first] - 1) * 100), "etf": analyze._r((etf(k) - 1) * 100) if k > first else 0.0})
+    out["holdings"] = [{"code": codes[j], "entry": idx[sim["entered"][j]].strftime("%Y-%m-%d"),
+                        "entry_px": analyze._r(O[sim["entered"][j], j]), "close": analyze._r(Cl[last, j]),
+                        "ret": analyze._r((Cl[last, j] / O[sim["entered"][j], j] - 1) * 100)} for j in cur]
+    if nav:
+        mk = np.array(mark)
+        out.update({"from": idx[first + 1].strftime("%Y-%m-%d"), "days": len(nav), "total": analyze._r((mk[-1] - 1) * 100),
+                    "etf": analyze._r((etf(last) - 1) * 100), "mdd": analyze._r((mk / np.maximum.accumulate(mk) - 1).min() * 100)})
+    out["missed"] = sum(1 for w in out["weeks"] if not w["at"])
+    return out
+
+
+def run(result, P):
+    if record(result):
+        log(f"實盤追蹤：已記錄 {result['meta']['date']} 的推薦名單（track/picks.jsonl）")
+    return evaluate(P)

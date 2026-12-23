@@ -15,7 +15,9 @@ import pandas as pd
 import analyze
 import daily
 import fundamentals
+import holidays
 import news as news_mod
+import track
 from common import CHIP_DAYS, CONFIG_DIR, HISTORY_YEARS, OUT_DIR, RAW_DIR, log, read_json, weekdays_back, write_js, write_json
 from universe import load_universe
 
@@ -32,6 +34,7 @@ def main():
     price_dates = weekdays_back(365 * HISTORY_YEARS + 10)
     chip_dates = weekdays_back(int(CHIP_DAYS * 7 / 5) + 20)
     if not args.skip_fetch:
+        holidays.refresh()
         log("同步三大法人資料…")
         daily.sync("chip", chip_dates)
         log("同步日 K 資料…（第一次執行會比較久）")
@@ -65,6 +68,7 @@ def main():
     log("回測中…")
     result["backtest"] = analyze.backtest(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["market"] = analyze.market_status(P)
+    result["track"] = track.run(result, P)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
     write_js(os.path.join(OUT_DIR, "data.js"), "DATA", result)
 
@@ -82,7 +86,7 @@ def main():
 
     bt = result["backtest"]
     if bt:
-        names = {"oos": "樣本外（規則沒看過）", "is": "調規則期間"}
+        names = {"oos": "較早期間", "is": "近一年"}
         for pp, info in bt["periods"].items():
             sm = info["summary"]
             log(f"回測 {names[pp]}（{info['from']}~{info['to']}，{info['days']} 日）：")
