@@ -1,4 +1,4 @@
-"""股票清單與官方產業別（來源：證交所 ISIN 公告頁）。只保留普通股（CFI=ESVUFR）。"""
+"""股票清單與官方產業別（來源：證交所 ISIN 公告頁）。只保留普通股（CFI=ESVUFR；TPK-KY 是 ESVTFR）。"""
 import os
 import re
 
@@ -19,7 +19,7 @@ def fetch_universe():
         for row in rows:
             cells = [re.sub(r"<[^>]+>", "", c).strip()
                      for c in re.findall(r"<td[^>]*>(.*?)</td>", row, flags=re.S)]
-            if len(cells) < 6 or cells[5] != "ESVUFR":
+            if len(cells) < 6 or cells[5] not in ("ESVUFR", "ESVTFR"):
                 continue
             m = re.match(r"^(\w+)\s+(.+)$", cells[0].replace("　", " "))
             if not m:

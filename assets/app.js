@@ -266,11 +266,16 @@
     const both = ap.length === 2 && ap.every((k) => bt.accounts[k].official && bt.accounts[k].etf);
     const rng = (k) => ap.map((q) => pct(bt.accounts[q][k].total, 0)).join("／");
     const lose = both && ap.every((k) => bt.accounts[k].official.total < bt.accounts[k].etf.total);
+    // 換股日敏感度：只用官方產業分類，換股日往前移 0~4 個交易日
+    const shiftHtml = both && ap.every((k) => (bt.accounts[k].official_shift || []).length === 5) ? `<div class="rec-bear"><b>⚠ 換股日差幾天，成績就差很多</b><br>
+        同一套規則（只用官方產業分類），只把每週換股日往前移，總報酬就會變成下表這樣。如果規則真的有效，換一天不該差這麼多，所以週五的成績有一部分是運氣。
+        <div class="table-wrap"><table><thead><tr><th class="nosort l">期間</th><th class="nosort">每週最後交易日（採用）</th>${[1, 2, 3, 4].map((n) => `<th class="nosort">早 ${n} 天</th>`).join("")}<th class="nosort">同期 0050</th></tr></thead>
+        <tbody>${ap.map((k) => `<tr><td class="l">${PN[k]}</td>${bt.accounts[k].official_shift.map((x) => `<td>${pct(x, 0)}</td>`).join("")}<td>${pct(bt.accounts[k].etf.total, 0)}</td></tr>`).join("")}</tbody></table></div></div>` : "";
     const biasHtml = both ? `<div class="rec-bear"><b>⚠ 回測成績偏高，請不要當成預期報酬</b><br>
         概念股族群（config/concepts.json）是現在才整理的，拿來回測過去，等於提早知道哪些題材會紅。
         兩段期間含概念股族群的報酬是 ${rng("hold")}，只用官方產業分類是 ${rng("official")}，同期 0050 是 ${rng("etf")}。
         ${lose ? "拿掉概念股族群後兩段都輸給 0050，<b>目前沒有可靠證據顯示這套策略能贏過 0050</b>。" : ""}
-        概念股族群是否真的有用，要看「📒 實盤追蹤」累積的結果。</div>` : "";
+        概念股族群是否真的有用，要看「📒 實盤追蹤」累積的結果。</div>${shiftHtml}` : "";
 
     const live = bt.accounts && bt.accounts.is;
     let holdHtml = "";
@@ -825,9 +830,20 @@
     const nm = (c) => (byCode[c] ? stockLink(byCode[c]) : esc(c));
     const has = isNum(t.total), of = t.official || {};
     const ofWeek = Object.fromEntries((of.weeks || []).map((w) => [w.date, w]));
+    const bk = t.breakout || {}, bkWeek = Object.fromEntries((bk.weeks || []).map((w) => [w.date, w]));
+    const holdTable = (rows) => `<div class="table-wrap"><table><thead><tr><th class="nosort l">股票</th><th class="nosort">買進日</th><th class="nosort">買進價</th><th class="nosort">收盤</th><th class="nosort">報酬</th></tr></thead>
+        <tbody>${rows.map((x) => `<tr><td class="l">${nm(x.code)}</td><td>${x.entry}</td><td>${fmt(x.entry_px)}</td><td>${fmt(x.close)}</td><td>${pct(x.ret)}</td></tr>`).join("")}</tbody></table></div>`;
+    const bkHtml = bk.start ? `<h4 class="bt-h">🔭 觀察中：領漲股突破 <small class="muted">只觀察，不影響網頁推薦；從 ${bk.start} 收盤後開始</small></h4>
+      <div class="panel"><p>${isNum(bk.total) ? `累計 <b>${pct(bk.total)}</b>（${bk.from} 起，${bk.days} 個交易日），最大回撤 ${pct(bk.mdd)}，同期 0050 ${pct(bk.etf)}` : "還沒開始計算成績。"}</p>
+        <p>${bk.asof} 收盤出現的訊號：${bk.signals.map(nm).join("、") || "沒有"}</p>
+        <p class="hint"><b>進場</b>：收盤創 60 日新高、量是前 20 日均量 1.5 倍以上、近 60 日漲幅前 10%、法人 3 日買超、營收年增。<b>出場</b>：週級別轉空或跌破季線。每天收盤檢查，隔天開盤買賣，資金分配和大盤濾網與網頁推薦相同。<br>
+          規則在 2026-12-23 固定，不用每天更新，漏掉的日子會自動用每日資料補算。<br>
+          <b>先不要照著買</b>：回測報酬較高（較早期間約 +120%、近一年約 +108%），但規則是用同一段歷史資料測出來的；每日波動約是 0050 的 1.7 倍，近一年最大回撤 −42%，勝率不到四成。</p></div>
+      ${bk.holdings.length ? holdTable(bk.holdings) : ""}` : "";
     el.innerHTML = `<div class="panel"><h3>📒 實盤追蹤 <small>從 ${t.started} 開始，每次更新自動記下當時的推薦，之後不再修改</small></h3>
       ${has ? `<div class="mk-grid"><div class="mk-main"><div class="muted">網頁推薦（${t.from} 起，${t.days} 個交易日）</div><div class="big">${pct(t.total)}</div><div>最大回撤 ${pct(t.mdd)}</div></div>
         <div><div class="muted">對照組：只用官方產業</div><div class="big">${pct(of.total)}</div><div>最大回撤 ${pct(of.mdd)}</div></div>
+        ${isNum(bk.total) ? `<div><div class="muted">觀察中：領漲股突破</div><div class="big">${pct(bk.total)}</div><div>最大回撤 ${pct(bk.mdd)}</div></div>` : ""}
         <div><div class="muted">同期 0050</div><div class="big">${pct(t.etf)}</div></div>
         <div><div class="muted">網頁推薦 − 0050</div><div class="big">${pct(t.total - t.etf)}</div></div></div>`
       : `<p>${t.weeks.length ? "第一份換股名單已記錄，下一個交易日開盤後開始計算成績。" : `已記錄 ${t.snaps} 天的推薦。等本週最後一個交易日的名單記錄後，就會開始計算成績。`}</p>`}
@@ -837,10 +853,10 @@
         不到半年的成績大多是運氣，建議累積半年到一年，再拿來判斷要不要繼續用。
         每週最後一個交易日 16:30 之後、下一個交易日 9:00 之前要更新一次，當週才算數。成績已扣交易成本，策略和 0050 都以股利再投入計算。<br>
         對照組的規則相同，只是族群改用官方產業分類。如果網頁推薦長期贏過對照組，才代表自訂的概念股族群真的有用。</p></div>
-      ${t.holdings.length ? `<h4 class="bt-h">追蹤帳戶目前持股 <small class="muted">${t.asof} 收盤</small></h4><div class="table-wrap"><table><thead><tr><th class="nosort l">股票</th><th class="nosort">買進日</th><th class="nosort">買進價</th><th class="nosort">收盤</th><th class="nosort">報酬</th></tr></thead>
-        <tbody>${t.holdings.map((x) => `<tr><td class="l">${nm(x.code)}</td><td>${x.entry}</td><td>${fmt(x.entry_px)}</td><td>${fmt(x.close)}</td><td>${pct(x.ret)}</td></tr>`).join("")}</tbody></table></div>` : ""}
-      ${t.weeks.length ? `<h4 class="bt-h">每週紀錄</h4><div class="table-wrap"><table><thead><tr><th class="nosort l">換股決定日</th><th class="nosort">記錄時間</th><th class="nosort">大盤</th><th class="nosort">網頁推薦累計</th><th class="nosort">對照組累計</th><th class="nosort">0050 累計</th><th class="nosort l">當時推薦前 ${t.port_n} 名</th></tr></thead>
-        <tbody>${[...t.weeks].reverse().map((w) => `<tr><td class="l">${w.date}</td><td>${w.at || '<span class="muted">漏記</span>'}</td><td>${w.bear ? "空頭" : "多頭"}</td><td>${pct(w.nav)}</td><td>${pct((ofWeek[w.date] || {}).nav)}</td><td>${pct(w.etf)}</td><td class="l wrap">${w.picks.map(nm).join("、") || "–"}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      ${t.holdings.length ? `<h4 class="bt-h">追蹤帳戶目前持股 <small class="muted">${t.asof} 收盤</small></h4>${holdTable(t.holdings)}` : ""}
+      ${bkHtml}
+      ${t.weeks.length ? `<h4 class="bt-h">每週紀錄</h4><div class="table-wrap"><table><thead><tr><th class="nosort l">換股決定日</th><th class="nosort">記錄時間</th><th class="nosort">大盤</th><th class="nosort">網頁推薦累計</th><th class="nosort">對照組累計</th><th class="nosort">突破累計</th><th class="nosort">0050 累計</th><th class="nosort l">當時推薦前 ${t.port_n} 名</th></tr></thead>
+        <tbody>${[...t.weeks].reverse().map((w) => `<tr><td class="l">${w.date}</td><td>${w.at || '<span class="muted">漏記</span>'}</td><td>${w.bear ? "空頭" : "多頭"}</td><td>${pct(w.nav)}</td><td>${pct((ofWeek[w.date] || {}).nav)}</td><td>${pct((bkWeek[w.date] || {}).nav)}</td><td>${pct(w.etf)}</td><td class="l wrap">${w.picks.map(nm).join("、") || "–"}</td></tr>`).join("")}</tbody></table></div>` : ""}
       <h4 class="bt-h">最近一次記錄 <small class="muted">資料日 ${t.latest.date}，記錄於 ${t.latest.at}</small></h4>
       <div class="panel">${t.latest.picks.map((x, i) => `${i + 1}. ${nm(x[0])}`).join("　") || "當天沒有符合條件的股票"}
         ${t.latest.official ? `<p class="hint">對照組：${t.latest.official.map((x, i) => `${i + 1}. ${nm(x[0])}`).join("　") || "沒有符合條件的股票"}</p>` : ""}</div>`;

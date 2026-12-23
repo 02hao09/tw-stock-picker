@@ -74,7 +74,7 @@ def main():
     log("回測中…")
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["market"] = analyze.market_status(P)
-    result["track"] = track.run(result, P)
+    result["track"] = track.run(result, P, C)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
     write_js(os.path.join(OUT_DIR, "data.js"), "DATA", result)
 

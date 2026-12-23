@@ -591,6 +591,13 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
             m["skipped"] = s_["skipped"]
             out[key] = m
             out[key + "_nav"] = nav
+        # 換股日敏感度：把每次換股往前移 0~4 個交易日，看成績是不是剛好選到週五
+        end = days[-1]
+        out["shift"] = []
+        for off in range(5):
+            rs_ = [i - off for i in rb if i <= end and i - off >= i0]
+            nv = _sim_account(rs_, i0, days, picks_by_day, O, Hi, Lo, Cl, hold_ok, liquid, buffer=True, **acc_kw)["nav"]
+            out["shift"].append(_nav_metrics([1.0] + nv, [c.index[i0]] + dates)["total"])
         # 基準：0050 與流動股等權（開盤到開盤）
         if etf is not None:
             e = np.array([etf[k] for k in [i0] + days], dtype=float)
@@ -635,6 +642,7 @@ def backtest_both(P, C, universe, concepts, **kw):
     of = backtest(P, C, universe, {}, **kw)
     for pp, a in bt["accounts"].items():
         a["official"] = of["accounts"][pp]["hold"]
+        a["official_shift"] = of["accounts"][pp]["shift"]
         a["curve"]["official"] = of["accounts"][pp]["curve"]["hold"]
     for pp, info in bt["periods"].items():
         info["official"] = {k: of["periods"][pp]["summary"][k] for k in ("10", "trend")}

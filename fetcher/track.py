@@ -5,6 +5,7 @@
   - 必須在下一個交易日 09:00 開盤前記錄才算數，事後補跑的不採用
   - 該週最後交易日沒有有效記錄時，那週不買新股（續抱與出場規則照常執行）
   - 帳戶規則（檔數、大盤濾網、成本）在第一行凍結，之後改程式設定也不影響這裡的計算
+突破策略（breakout.py）另外計算：它的規則已凍結、不看人工挑選的族群，可以事後用每日資料補算。
 推薦名單用的是網頁的預設條件（含 EPS、新聞、營收連增），live_picks 必須與 assets/app.js 的 recommend 一致。
 """
 import hashlib
@@ -17,8 +18,9 @@ import numpy as np
 import pandas as pd
 
 import analyze
+import breakout
 import indicators as ind
-from common import CONFIG_DIR, ROOT, ensure_dir, log
+from common import CONFIG_DIR, RAW_DIR, ROOT, ensure_dir, log
 from holidays import week_done
 from strategy import DEFAULTS, TRUST_BONUS
 
@@ -113,7 +115,7 @@ def evaluate(P, path=PATH, now=None, key="picks"):
     n = acc["port_n"]
     h, l, c, v = (P[k] for k in ("h", "l", "c", "v"))
     idx, codes = c.index, list(c.columns)
-    O, H, L, Cl = P["o"].values, h.values, l.values, c.values
+    Cl = c.values
     col = {x: i for i, x in enumerate(codes)}
     pos = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(idx)}
     last = len(idx) - 1
@@ -140,36 +142,62 @@ def evaluate(P, path=PATH, now=None, key="picks"):
     with np.errstate(invalid="ignore"):
         hold_ok = (w_state.values == 1) & (Cl > c.rolling(60).mean().values)
         liquid = v.rolling(20).mean().values / 1000 >= DEFAULTS["min_vol"]
+    out.update(_replay(P, acc, first, rb, picks, hold_ok, liquid))
+    for w, k in zip(out["weeks"], rb):
+        s = ok.get(k)
+        w.update({"at": s["at"] if s else None, "picks": [x[0] for x in s[key]][:n] if s else []})
+    out["missed"] = sum(1 for w in out["weeks"] if not w["at"])
+    return out
+
+
+def _replay(P, acc, first, rb, picks, hold_ok, liquid):
+    """從 first 日收盤開始重播帳戶：rb 日決定、下個交易日開盤成交；最新一天以收盤價計算市值。weeks 為每週最後決定日的累計報酬。"""
+    n, c = acc["port_n"], P["c"]
+    idx, codes, last = c.index, list(c.columns), len(c) - 1
+    O, H, L, Cl = P["o"].values, P["h"].values, P["l"].values, c.values
     bear = analyze.market_bear(P, idx, acc["bear"] or "ma200")
     sim = analyze._sim_account(rb, first, list(range(first + 1, last + 1)), picks, O, H, L, Cl, hold_ok, liquid,
                                n=n, fill=acc["fill"], bear=bear if acc["bear"] else None, bear_n=acc["bear_n"])
-    nav, cur = list(sim["nav"]), sim["cur"]
+    nav, cur, entered = list(sim["nav"]), sim["cur"], sim["entered"]
     if nav and cur:   # 模擬以開盤價計值；最新一天補上「開盤→收盤」
         nav[-1] *= 1 + float(np.nan_to_num(Cl[last, cur] / O[last, cur] - 1).sum()) / max(n, len(cur))
     e = P["c"]["0050"].values, P["o"]["0050"].values
     # nav[i] 對應第 first+1+i 日結束後、下一個開盤時的淨值；0050 用同樣的時間點
     etf = lambda k: (e[1][k + 1] if k < last else e[0][last]) / e[1][first + 1]
     mark = [1.0] + nav
-    for k in rb:
-        s = ok.get(k)
-        out["weeks"].append({
-            "date": idx[k].strftime("%Y-%m-%d"), "at": s["at"] if s else None, "bear": bool(bear[k]),
-            "picks": [x[0] for x in s[key]][:n] if s else [],
-            "nav": analyze._r((mark[k - first] - 1) * 100), "etf": analyze._r((etf(k) - 1) * 100) if k > first else 0.0})
-    out["holdings"] = [{"code": codes[j], "entry": idx[sim["entered"][j]].strftime("%Y-%m-%d"),
-                        "entry_px": analyze._r(O[sim["entered"][j], j] / P["div"].values[sim["entered"][j], j]), "close": analyze._r(Cl[last, j]),
-                        "ret": analyze._r((Cl[last, j] / O[sim["entered"][j], j] - 1) * 100)} for j in cur]
+    wk = ind.period_keys(idx, "W").values
+    out = {"weeks": [{"date": idx[k].strftime("%Y-%m-%d"), "bear": bool(bear[k]),
+                      "nav": analyze._r((mark[k - first] - 1) * 100), "etf": analyze._r((etf(k) - 1) * 100) if k > first else 0.0}
+                     for i, k in enumerate(rb) if i + 1 == len(rb) or wk[rb[i + 1]] != wk[k]]}
+    out["holdings"] = [{"code": codes[j], "entry": idx[entered[j]].strftime("%Y-%m-%d"),
+                        "entry_px": analyze._r(O[entered[j], j] / P["div"].values[entered[j], j]), "close": analyze._r(Cl[last, j]),
+                        "ret": analyze._r((Cl[last, j] / O[entered[j], j] - 1) * 100)} for j in cur]
     if nav:
         mk = np.array(mark)
         out.update({"from": idx[first + 1].strftime("%Y-%m-%d"), "days": len(nav), "total": analyze._r((mk[-1] - 1) * 100),
                     "etf": analyze._r((etf(last) - 1) * 100), "mdd": analyze._r((mk / np.maximum.accumulate(mk) - 1).min() * 100)})
-    out["missed"] = sum(1 for w in out["weeks"] if not w["at"])
     return out
 
 
-def run(result, P):
+def evaluate_breakout(P, C, rev_dir, start=breakout.START):
+    """突破策略（觀察用）：規則已凍結，直接用每日資料從 start 重播，每天檢查一次。"""
+    idx, codes = P["c"].index, list(P["c"].columns)
+    last = len(idx) - 1
+    sig, rs, hold_ok, liquid = breakout.signals(P, C, rev_dir)
+    names = lambda k: [codes[j] for j in breakout.picks_on(sig, rs, k)]
+    out = {"start": start, "asof": idx[-1].strftime("%Y-%m-%d"), "signals": names(last), "weeks": [], "holdings": []}
+    first = int(idx.searchsorted(pd.Timestamp(start)))
+    if first > last:
+        return out
+    rb = list(range(first, last + 1))
+    out.update(_replay(P, breakout.ACCOUNT, first, rb, {k: breakout.picks_on(sig, rs, k) for k in rb}, hold_ok, liquid))
+    return out
+
+
+def run(result, P, C):
     if record(result):
         log(f"實盤追蹤：已記錄 {result['meta']['date']} 的推薦名單（track/picks.jsonl）")
     out = evaluate(P)
     out["official"] = evaluate(P, key="official")
+    out["breakout"] = evaluate_breakout(P, C, os.path.join(RAW_DIR, "revenue"))
     return out
