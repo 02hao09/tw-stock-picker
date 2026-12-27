@@ -22,6 +22,7 @@
   <button data-tab="watch">⭐ 自選股</button>
   <button data-tab="help">❔ 說明</button>
 </nav>
+<div id="notice"></div>
 
 <main>
   <!-- 族群 -->
@@ -67,7 +68,7 @@
         分數 = <b>投信 3 日買超 30（優先）</b> + 日出 10 + 週多方 10 + 法人買超 8 + 投信剛開始買 8 + 族群熱度×0.1 + 新聞偏多 5 + 營收連 3 月年增 5。
         「排除地雷」中的營收年增 &gt; 0 經回測驗證有效，建議保持勾選。
         RSI／MACD／布林在回測中沒有幫助（RSI 40~60 甚至較差），已不列入推薦，僅供篩選頁參考。<br>
-        <b>持有規則（重要）</b>：買進後每週五收盤檢查，<b>週級別仍多方且站上季線就續抱</b>，不要每週換成新名單；
+        <b>持有規則（重要）</b>：買進後每週最後一個交易日收盤檢查，<b>還在季線上就續抱，跌破才賣</b>，不要每週換成新名單；
         回測顯示每週全部換股的手續費與證交稅會吃掉所有獲利。表格與自選股的「續抱」欄位即依此規則判斷。<br>
         <b>大盤濾網</b>：0050 跌破 200 日均線時，總持股上限 5 檔（每檔仍是資金的 1/10，其餘放現金；續抱中的股票不用賣）。
         開盤就漲停的股票買不到時，依排名往下遞補。</p>
@@ -104,6 +105,8 @@
       <h3>現金與持股 <small>只存在這台電腦的瀏覽器，不會上傳</small></h3>
       <div class="form-grid">
         <label>可用現金 <input type="number" id="h-cash" min="0" style="width:120px"> 元</label>
+        <label title="例如券商打 2.8 折就填 2.8；沒有折扣填 10">手續費 <input type="number" id="h-disc" min="0.1" max="10" step="0.1" style="width:64px"> 折</label>
+        <label title="每筆最低手續費，多數券商整股是 20 元，零股常見 1 元，請以你的券商為準">每筆最低 <input type="number" id="h-minfee" min="0" step="1" style="width:64px"> 元</label>
         <button id="h-export" class="ghost">匯出備份</button>
         <label class="file">匯入備份<input type="file" id="h-import" accept=".json" hidden></label>
       </div>

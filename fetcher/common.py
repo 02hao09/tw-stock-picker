@@ -80,23 +80,31 @@ def read_json(path, default=None):
         return json.load(f)
 
 
-def write_json(path, obj):
+def write_text(path, text):
+    """先寫暫存檔再取代，中途中斷也不會留下半個檔案。
+
+    Windows 上防毒或索引程式會短暫鎖住剛寫好的檔案，遇到時等一下再試（最多約 10 秒）。"""
     ensure_dir(os.path.dirname(path))
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, path)
+    for attempt in range(10):
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+
+
+def write_json(path, obj):
+    write_text(path, json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
 def write_js(path, var_name, obj):
     """輸出成 window.X = {...}; 讓 HTML 用 file:// 開啟也能載入（不受 CORS 限制）。"""
-    ensure_dir(os.path.dirname(path))
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(f"window.{var_name}=")
-        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
-        f.write(";\n")
-    os.replace(tmp, path)
+    write_text(path, f"window.{var_name}={json.dumps(obj, ensure_ascii=False, separators=(',', ':'))};\n")
 
 
 def num(s):

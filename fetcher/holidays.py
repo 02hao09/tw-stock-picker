@@ -52,6 +52,16 @@ def week_last(last):
     return fri
 
 
+def next_sessions(last, n=10):
+    """last 之後的 n 個交易日（依日曆），網頁用來判斷資料是不是過期。"""
+    d, out = date(last.year, last.month, last.day), []
+    while len(out) < n:
+        d += timedelta(days=1)
+        if not closed(d):
+            out.append(d.strftime("%Y-%m-%d"))
+    return out
+
+
 def month_done(last):
     d = date(last.year, last.month, last.day) + timedelta(days=1)
     while d.month == last.month:

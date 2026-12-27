@@ -1,0 +1,137 @@
+"""核心邏輯的自動測試（不連網路、不動正式資料）。執行：.venv\\Scripts\\python -m unittest discover tests"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import date, datetime
+
+import numpy as np
+import pandas as pd
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "fetcher"))
+import analyze  # noqa: E402
+import common  # noqa: E402
+import holidays  # noqa: E402
+import longtest  # noqa: E402
+import strategy  # noqa: E402
+import track  # noqa: E402
+
+DAY = "2026-12-24"
+
+
+def stock(i, **kw):
+    s = {"code": f"{1000 + i}", "close": 100.0, "avgvol20": 1000, "eps": 1.0, "rev_yoy": 10.0, "rev_yoy_streak": 0, "ret3": 1.0,
+         "groups": ["g"], "i3_amt": 1.0, "t3_amt": 0.0, "t_streak": 0, "news_score": 0, "ma60": 90.0,
+         "tf": {"d": {"state": 1, "since": 0}, "w": {"state": 1}, "m": {"state": 1}}}
+    return {**s, **kw}
+
+
+def result(stocks, day=DAY, chip_ok=True):
+    g = {"id": "g", "type": "產業", "ret3": 5.0, "i3_amt": 1.0, "vol_ratio": 1.0, "up_ratio": 1.0}
+    return {"meta": {"date": day, "chip_ok": chip_ok}, "groups": [g], "stocks": stocks}
+
+
+def text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+class Track(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "picks.jsonl")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def rec(self, r):
+        return track.record(r, path=self.path, now=datetime(2026, 12, 24, 17))
+
+    def test_first_write_wins(self):
+        self.assertTrue(self.rec(result([stock(i) for i in range(10)])))
+        before = text(self.path)
+        self.assertFalse(self.rec(result([stock(50)])))
+        self.assertEqual(before, text(self.path))
+
+    def test_incomplete_data_is_not_recorded(self):
+        few = [stock(i, eps=None if i < 3 else 1.0) for i in range(10)]
+        self.assertFalse(self.rec(result(few)))
+        self.assertFalse(self.rec(result([stock(i, rev_yoy=None) for i in range(10)])))
+        self.assertFalse(self.rec(result([stock(1)], chip_ok=False)))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_picks_rule(self):
+        bad = [dict(eps=-1), dict(rev_yoy=-5), dict(i3_amt=-1), dict(ma60=110.0), dict(ret3=6.0), dict(avgvol20=100),
+               dict(tf={"d": {"state": 1, "since": 0}, "w": {"state": 1}, "m": {"state": -1}})]
+        ps = track.live_picks(result([stock(0), stock(1, t3_amt=1.0)] + [stock(10 + i, **b) for i, b in enumerate(bad)]))
+        self.assertEqual([c for c, _ in ps], ["1001", "1000"])   # 投信買超排前面，其餘都不合格
+
+
+class Account(unittest.TestCase):
+    def run_sim(self, O, Cl, **kw):
+        n, m = O.shape
+        ok = np.ones((n, m), bool)
+        return analyze._sim_account([0], 0, list(range(1, n - 1)), {0: [0, 1]}, O, O, O, Cl, ok, ok, n=1, **kw)
+
+    def test_buy_next_open_with_cost(self):
+        O = np.array([[10, 10], [20, 10], [22, 10], [22, 10]], float)
+        r = self.run_sim(O, O.copy())
+        self.assertAlmostEqual(r["nav"][-1], (1 - 0.001425) * 1.1)      # 第 1 天開盤 20 買進，不是決定日的 10
+        r = self.run_sim(O, O.copy(), slip=0.003)
+        self.assertAlmostEqual(r["nav"][-1], (1 - 0.004425) * 1.1)
+
+    def test_limit_up_open_goes_to_backup(self):
+        O = np.array([[10, 10], [11, 10], [11, 10], [11, 10]], float)
+        self.assertEqual(self.run_sim(O, O.copy(), fill="open")["cur"], [1])
+
+
+class Calendar(unittest.TestCase):
+    def setUp(self):
+        holidays._days = {"2026-12-25", "2027-01-01"}
+
+    def tearDown(self):
+        holidays._days = None
+
+    def test_week_done_and_sessions(self):
+        self.assertTrue(holidays.week_done(date(2026, 12, 24), datetime(2026, 12, 24, 17)))   # 週五休市，週四就是最後交易日
+        self.assertFalse(holidays.week_done(date(2026, 12, 23), datetime(2026, 12, 23, 17)))
+        self.assertEqual(holidays.next_sessions(date(2026, 12, 24), 5), ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-04"])
+
+
+class Misc(unittest.TestCase):
+    def test_write_survives_file_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.json")
+            common.write_json(p, 1)
+            fh = open(p, encoding="utf-8")   # Windows 上開著檔案時無法取代
+            threading.Timer(0.5, fh.close).start()
+            common.write_json(p, 2)
+            self.assertEqual(common.read_json(p), 2)
+            self.assertFalse(os.path.exists(p + ".tmp"))
+
+    def test_revenue_not_visible_before_deadline(self):
+        with tempfile.TemporaryDirectory() as d:
+            common.write_json(os.path.join(d, "202610.json"), {"1101": {"yoy": 5}})
+            x = analyze.revenue_panel(d, pd.to_datetime(["2026-11-10", "2026-11-11"]), ["1101"])["1101"]
+            self.assertTrue(np.isnan(x.iloc[0]))
+            self.assertEqual(x.iloc[1], 5)
+
+    def test_longtest_matches_current_rules(self):
+        self.assertFalse(longtest.load()["stale"], "選股規則改過了：請重跑 fetcher/longtest.py，或確認網頁有顯示過期提示")
+
+    def test_exit_rule_is_ma60_only(self):
+        self.assertEqual(analyze.hold_ok(np.array([11.0, 9.0, 11.0]), np.array([10.0, 10.0, np.nan])).tolist(), [True, False, False])
+        js = text(os.path.join(ROOT, "assets", "app.js"))
+        self.assertIn("const holdOk = (s) => isNum(s.close) && isNum(s.ma60) && s.close > s.ma60;", js)
+
+    def test_defaults_match_page(self):
+        js = text(os.path.join(ROOT, "assets", "app.js"))
+        for k in ("w_inst", "w_ret", "w_vol", "w_up", "top_groups", "min_vol", "top_n"):
+            self.assertRegex(js, rf"\b{k}: {json.dumps(strategy.DEFAULTS[k])}\b", k)
+
+
+if __name__ == "__main__":
+    unittest.main()

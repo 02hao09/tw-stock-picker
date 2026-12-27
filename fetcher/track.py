@@ -120,7 +120,7 @@ def evaluate(P, path=PATH, now=None, key="picks"):
         return None
     acc = head["account"]
     n = acc["port_n"]
-    h, l, c, v = (P[k] for k in ("h", "l", "c", "v"))
+    c, v = P["c"], P["v"]
     idx, codes = c.index, list(c.columns)
     Cl = c.values
     col = {x: i for i, x in enumerate(codes)}
@@ -145,9 +145,9 @@ def evaluate(P, path=PATH, now=None, key="picks"):
     used = [ok[k] for k in rb if k in ok]   # 只看真正用來換股的名單
     out["rule_changes"] = [b["date"] for a, b in zip(used, used[1:]) if a["rule"] != b["rule"]]
     picks = {k: [col[x[0]] for x in ok[k][key] if x[0] in col] if k in ok else [] for k in rb}
-    w_state, _ = ind.asof_period_state(h, l, c, "W")
+    # 只看季線的出場規則在 2026-12-27 訂定，早於第一次成交（12/28 開盤）；之後再改的話，成績必須重新起算
+    hold_ok = analyze.hold_ok(Cl, c.rolling(60).mean().values)
     with np.errstate(invalid="ignore"):
-        hold_ok = (w_state.values == 1) & (Cl > c.rolling(60).mean().values)
         liquid = v.rolling(20).mean().values / 1000 >= DEFAULTS["min_vol"]
     out.update(_replay(P, acc, first, rb, picks, hold_ok, liquid))
     for w, k in zip(out["weeks"], rb):

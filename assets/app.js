@@ -142,14 +142,13 @@
     if (tf.state === -1) return `<span class="sun bear ${tf.sig === -1 ? "fresh" : ""}">🌙${tf.sig === -1 ? "剛日落" : "空方"}${prov}</span>`;
     return '<span class="muted">–</span>';
   }
-  // 續抱規則：週級別多方且收盤站上季線（每週五收盤檢查，回測中最能降低換手成本的出場方式）
-  const holdTip = "持有中的股票：週級別仍多方且收盤站上季線就續抱；任一條件不符，週五收盤確認後出場";
-  const holdOk = (s) => (T(s, "w") || {}).state === 1 && isNum(s.close) && isNum(s.ma60) && s.close > s.ma60;
+  // 續抱規則：收盤站上季線（每週最後交易日檢查），必須與 fetcher/analyze.py 的 hold_ok 一致
+  const holdTip = "持有中的股票：每週最後交易日收盤還在季線上就續抱，跌破就在下個交易日開盤賣出";
+  const holdOk = (s) => isNum(s.close) && isNum(s.ma60) && s.close > s.ma60;
   function holdCell(s) {
-    if (!T(s, "w") || !isNum(s.ma60)) return '<span class="muted">–</span>';
+    if (!isNum(s.ma60)) return '<span class="muted">–</span>';
     if (holdOk(s)) return '<span class="tag ok">續抱</span>';
-    const why = (T(s, "w") || {}).state !== 1 ? "週轉空" : "破季線";
-    return `<span class="tag bad" title="${why}">出場（${why}）</span>`;
+    return '<span class="tag bad">出場（破季線）</span>';
   }
   const kdTxt = (t) => (t && isNum(t.k)
     ? `<span class="${t.k > 80 ? "up" : t.k < 20 ? "down" : ""}">${fmt(t.k, 0)}/${fmt(t.d, 0)}</span>${t.kd_cross === "黃金交叉" ? " ↗" : t.kd_cross === "死亡交叉" ? " ↘" : ""}`
@@ -261,11 +260,10 @@
     const hit = (codes) => [...new Set(codes)].filter((c) => inList.has(c)).map((c) => stockLink(byCode[c])).join("、");
     const h = hit(H.rows.map((r) => r.code)), w = hit(watch);
     $("#out-mine").innerHTML = h || w ? `<div class="rec-bear">⚠ 你關注的股票在下面的清單裡：${h ? `<br>持股：${h}（要不要賣，以「我的持股」頁的出場判斷為準）` : ""}${w ? `<br>自選股：${w}` : ""}</div>` : "";
-    // 歷史表現（回測固定用預設條件、只用官方產業分類）
-    const bp = (D.backtest || {}).periods || {}, ks = ["oos", "is"].filter((k) => bp[k] && (bp[k].official_outflow || {})["20"]);
+    // 歷史表現（固定用預設條件、只用官方產業分類，見 fetcher/longtest.py）
     const N = ["5", "10", "20"];
-    $("#out-stat").innerHTML = ks.length ? `<div class="table-wrap"><table><thead><tr><th class="nosort l">上榜後的歷史表現</th>${N.map((n) => `<th class="nosort">${n} 日後下跌</th><th class="nosort">${n} 日後輸給平均</th><th class="nosort">平均差距</th>`).join("")}</tr></thead>
-      <tbody>${ks.map((k) => `<tr><td class="l">${k === "oos" ? "較早期間" : "近一年"}</td>${N.map((n) => { const q = bp[k].official_outflow[n]; return q ? `<td>${fmt(q.down, 0)}%</td><td>${fmt(q.lag, 0)}%</td><td>${pct(q.excess)}</td>` : "<td>–</td><td>–</td><td>–</td>"; }).join("")}</tr>`).join("")}</tbody></table></div>
+    $("#out-stat").innerHTML = LT ? `<div class="table-wrap"><table><thead><tr><th class="nosort l">上榜後的歷史表現</th>${N.map((n) => `<th class="nosort">${n} 日後下跌</th><th class="nosort">${n} 日後輸給平均</th><th class="nosort">平均差距</th>`).join("")}</tr></thead>
+      <tbody>${["new", "seen"].map((k) => `<tr><td class="l">${ym(LT.periods[k].from)}～${ym(LT.periods[k].to)}</td>${N.map((n) => { const q = LT.periods[k].outflow[n]; return `<td>${fmt(q.down, 0)}%</td><td>${fmt(q.lag, 0)}%</td><td>${pct(q.excess)}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>
       <p class="hint">隔日開盤算起，「平均」是同一天所有流動股的平均，未計交易成本，只用官方產業分類。上榜後有較多股票表現輸給平均，但真正下跌的只有一半左右，差距也小到可能只是運氣。
         <b>所以適合用來避免買進、檢查手上持股，不適合拿來放空，也不代表已經跌夠可以撿便宜。</b></p>` : "";
   }
@@ -301,14 +299,81 @@
     renderBacktest();
   }
 
-  let btRendered = false, btChart = null, btRedraw = null;
+  // ---------------- 長期檢驗（config/longtest.json，由 fetcher/longtest.py 事先算好） ----------------
+  const LT = D.longtest || null;
+  const LT_PER = ["new", "seen", "all"], LT_NAME = { new: "前 5 年", seen: "2024/3 之後", all: "全部" };
+  const ltLine = [["etf", "#3987e5", "0050"], ["base_split", "#199e70", "網頁推薦規則"], ["bk_day", "#c98500", "領漲股突破"]];
+  const ym = (d) => d.slice(0, 7).replace("-", "/");
+  function longHtml() {
+    if (!LT) return '<h3>長期檢驗</h3><p class="hint">找不到 config/longtest.json。</p>';
+    const P = LT.periods, A = P.all, yrs = fmt((new Date(A.to) - new Date(A.from)) / 31557600000, 1), slip = `${fmt(LT.slip, 1)}%`;
+    const span = (k) => `${ym(P[k].from)}～${ym(P[k].to)}`;
+    const vs = (x, y) => (x > y ? "贏過" : "輸給");
+    const sure = ["base_split", "bk_day", "bk_split"].some((k) => A[k].t >= 2);
+    const RW = [["etf", "0050 買進持有"], ["base_fri", "網頁推薦規則：每週五換股"], ["base_split", "網頁推薦規則：分五天換股"],
+      ["bk_day", "領漲股突破：每天檢查 <small class='muted'>（實盤觀察中）</small>"], ["bk_split", "領漲股突破：分五天換股"]];
+    const row = ([k, lbl]) => `<tr><td class="l">${lbl}</td>${LT_PER.map((p) => `<td>${pct(P[p][k].total, 0)}</td><td>${pct(P[p][k].mdd, 0)}</td>`).join("")}
+      <td>${A[k].slip ? pct(A[k].slip.total, 0) : "–"}</td><td>${A[k].slip ? pct(A[k].slip.mdd, 0) : "–"}</td></tr>`;
+    const shiftRow = (p, k, lbl) => `<tr><td class="l">${lbl}</td><td class="l">${LT_NAME[p]}</td>${P[p].shift[k].map((x) => `<td>${pct(x, 0)}</td>`).join("")}<td>${pct(P[p].etf.total, 0)}</td></tr>`;
+    const y22 = LT.years.find((y) => y.y === 2022);
+    return `<h3>長期檢驗：${span("all")}（${yrs} 年） <small>${LT.made} 計算的固定結果，不隨每日更新改變</small></h3>
+      ${LT.stale ? '<div class="rec-bear"><b>⚠ 選股規則在這次檢驗之後改過</b>，下面的數字已經不代表現在的規則。</div>' : ""}
+      <div class="rec-bear"><b>${sure ? "⚠ 過去的成績不代表未來" : "⚠ 目前沒有可靠證據顯示這兩套策略能贏過 0050"}</b>
+        <ul><li><b>網頁推薦規則</b>（分五天換股）：前 5 年 ${pct(P.new.base_split.total, 0)}，${vs(P.new.base_split.total, P.new.etf.total)} 0050 的 ${pct(P.new.etf.total, 0)}；2024/3 之後 ${pct(P.seen.base_split.total, 0)}，${vs(P.seen.base_split.total, P.seen.etf.total)} 0050 的 ${pct(P.seen.etf.total, 0)}。加上滑價後，${yrs} 年共 ${pct(A.base_split.slip.total, 0)}，0050 是 ${pct(A.etf.total, 0)}。</li>
+          <li><b>領漲股突破</b>（每天檢查）：${yrs} 年 ${pct(A.bk_day.total, 0)}，但最大回撤 ${pct(A.bk_day.mdd, 0)}${y22 ? `，2022 年 ${pct(y22.bk_day, 0)}（0050 ${pct(y22.etf, 0)}）` : ""}。</li>
+          ${sure ? "" : "<li>扣掉跟著大盤漲跌的部分後，兩套策略多賺的都不夠明顯，還不能排除只是運氣。</li>"}
+          <li>成績偏樂觀：選股規則是看 2024/3 之後的資料訂的，網頁推薦的出場規則是 2026-12-27 看過全部期間後改的（只看季線）。真正沒看過的資料只有「📒 實盤追蹤」。</li></ul></div>
+      <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${LT_PER.map((p) => `<th class="nosort" colspan="2">${LT_NAME[p]}<br><span class="muted">${span(p)}</span></th>`).join("")}<th class="nosort" colspan="2">全部，加計滑價<br><span class="muted">買賣各 ${slip}</span></th></tr>
+        <tr>${'<th class="nosort">總報酬</th><th class="nosort">最大回撤</th>'.repeat(4)}</tr></thead><tbody>${RW.map(row).join("")}</tbody></table></div>
+      <p class="hint">「分五天換股」是把資金分成五份，各用一個換股日，成績比較不會只靠剛好選到好日子。滑價是實際成交價比開盤價差的部分，買賣越頻繁影響越大：網頁推薦規則每年買賣總額約是資金的 ${fmt(A.base_split.traded, 0)} 倍，領漲股突破約 ${fmt(A.bk_day.traded, 0)} 倍。</p>
+      <h4 class="bt-h">📈 投入 100 萬的變化 <small class="muted">單位：萬元，未計滑價；縱軸每格是相同的倍數，不是相同的金額</small></h4>
+      <div id="lt-legend" class="lt-legend"></div>
+      <div id="lt-curve" class="bt-curve"></div>
+      <h4 class="bt-h">📅 每年報酬</h4>
+      <div class="table-wrap"><table><thead><tr><th class="nosort l">策略</th>${LT.years.map((y) => `<th class="nosort">${y.y}${ym(A.from) === `${y.y}/01` || y.y > +A.from.slice(0, 4) ? "" : `<br><span class="muted">${+A.from.slice(5, 7)} 月起</span>`}</th>`).join("")}</tr></thead>
+        <tbody>${ltLine.map(([k, , t]) => `<tr><td class="l">${t}${k === "base_split" ? "（分五天換股）" : k === "bk_day" ? "（每天檢查）" : ""}</td>${LT.years.map((y) => `<td>${pct(y[k], 0)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+      <h4 class="bt-h">🎲 換股日差幾天，成績差多少 <small class="muted">規則相同，只移動每週的換股日；差距越大，代表成績裡的運氣成分越多</small></h4>
+      <div class="table-wrap"><table><thead><tr><th class="nosort l">策略</th><th class="nosort l">期間</th><th class="nosort">每週最後交易日</th>${[1, 2, 3, 4].map((n) => `<th class="nosort">早 ${n} 天</th>`).join("")}<th class="nosort">同期 0050</th></tr></thead>
+        <tbody>${shiftRow("new", "rec", "網頁推薦規則")}${shiftRow("seen", "rec", "網頁推薦規則")}${shiftRow("new", "bk", "領漲股突破")}${shiftRow("seen", "bk", "領漲股突破")}</tbody></table></div>
+      <p class="hint">算法：${fmt(LT.stocks, 0)} 檔普通股，含 ${LT.gone} 檔後來下市的公司；族群只用官方產業分類，不含 config/concepts.json（那份清單是現在整理的，回測會偏高），所以和網頁實際推薦的名單不完全相同。
+        收盤後選股、隔日開盤買賣，已扣手續費與證交稅，開盤漲停視為買不到，0050 跌破 200 日均線時最多持有 5 檔，股利再投入。沒有納入 EPS、新聞與處置股限制。</p>`;
+  }
+  let ltChart = null;
+  function drawLong() {
+    const box = $("#lt-curve");
+    if (!LT || !box || !box.clientWidth || !window.LightweightCharts) return;
+    if (ltChart) { ltChart.remove(); ltChart = null; }
+    const cv = LT.curve, last = cv.dates.length - 1;
+    ltChart = LightweightCharts.createChart(box, {
+      height: 260, layout: { background: { color: "transparent" }, textColor: "#8b98a5" },
+      grid: { vertLines: { color: "#1e2731" }, horzLines: { color: "#1e2731" } },
+      rightPriceScale: { borderColor: "#2a3540", mode: LightweightCharts.PriceScaleMode.Logarithmic },
+      timeScale: { borderColor: "#2a3540" }, localization: { priceFormatter: (p) => p.toFixed(0) },
+    });
+    ltLine.forEach(([k, color, title]) => ltChart.addLineSeries({ color, lineWidth: 2, title, priceLineVisible: false })
+      .setData(cv.dates.map((d, i) => ({ time: d, value: cv[k][i] * 100 }))));
+    const legend = (i) => {
+      $("#lt-legend").innerHTML = `<span class="muted">${cv.dates[i]}</span>` + ltLine.map(([k, color, t]) => `<span><i style="background:${color}"></i>${t} <b>${fmt(cv[k][i] * 100, 0)}</b> 萬</span>`).join("");
+    };
+    const at = Object.fromEntries(cv.dates.map((d, i) => [d, i]));
+    ltChart.subscribeCrosshairMove((e) => {
+      const t = e.time && (typeof e.time === "string" ? e.time : `${e.time.year}-${String(e.time.month).padStart(2, "0")}-${String(e.time.day).padStart(2, "0")}`);
+      legend(t in at ? at[t] : last);
+    });
+    legend(last);
+    ltChart.timeScale().fitContent();
+  }
+
+  let btRendered = false, btRedraw = null;
   function renderBacktest() {
     if (btRendered) return;   // 回測固定用預設值，參數調整時不需重畫
     btRendered = true;
     const bt = D.backtest;
     const el = $("#backtest");
     if (!bt || !bt.periods) {
-      el.innerHTML = "<h3>回測</h3><p class='hint'>沒有回測資料，請重新執行 update.bat。</p>";
+      el.innerHTML = longHtml();
+      btRedraw = drawLong;
+      drawLong();
       return;
     }
     const PN = { oos: "較早期間", is: "近一年（主要用來訂規則）" };
@@ -342,17 +407,8 @@
     // 概念股族群是事後整理的，用官方產業分類的成績對照可能的高估幅度
     const both = ap.length === 2 && ap.every((k) => bt.accounts[k].official && bt.accounts[k].etf);
     const rng = (k) => ap.map((q) => pct(bt.accounts[q][k].total, 0)).join("／");
-    const lose = both && ap.every((k) => bt.accounts[k].official.total < bt.accounts[k].etf.total);
-    // 換股日敏感度：只用官方產業分類，換股日往前移 0~4 個交易日
-    const shiftHtml = both && ap.every((k) => (bt.accounts[k].official_shift || []).length === 5) ? `<div class="rec-bear"><b>⚠ 換股日差幾天，成績就差很多</b><br>
-        同一套規則（只用官方產業分類），只把每週換股日往前移，總報酬就會變成下表這樣。如果規則真的有效，換一天不該差這麼多，所以週五的成績有一部分是運氣。
-        <div class="table-wrap"><table><thead><tr><th class="nosort l">期間</th><th class="nosort">每週最後交易日（採用）</th>${[1, 2, 3, 4].map((n) => `<th class="nosort">早 ${n} 天</th>`).join("")}<th class="nosort">同期 0050</th></tr></thead>
-        <tbody>${ap.map((k) => `<tr><td class="l">${PN[k]}</td>${bt.accounts[k].official_shift.map((x) => `<td>${pct(x, 0)}</td>`).join("")}<td>${pct(bt.accounts[k].etf.total, 0)}</td></tr>`).join("")}</tbody></table></div></div>` : "";
-    const biasHtml = both ? `<div class="rec-bear"><b>⚠ 回測成績偏高，請不要當成預期報酬</b><br>
-        概念股族群（config/concepts.json）是現在才整理的，拿來回測過去，等於提早知道哪些題材會紅。
-        兩段期間含概念股族群的報酬是 ${rng("hold")}，只用官方產業分類是 ${rng("official")}，同期 0050 是 ${rng("etf")}。
-        ${lose ? "拿掉概念股族群後兩段都輸給 0050，<b>目前沒有可靠證據顯示這套策略能贏過 0050</b>。" : ""}
-        概念股族群是否真的有用，要看「📒 實盤追蹤」累積的結果。</div>${shiftHtml}` : "";
+    const biasHtml = both ? `<p class="hint">含概念股族群的報酬是 ${rng("hold")}，只用官方產業分類是 ${rng("official")}，同期 0050 是 ${rng("etf")}。
+        概念股清單是現在才整理的，拿來回測過去等於提早知道哪些題材會紅，所以會偏高；是否真的有用，要看「📒 實盤追蹤」累積的結果。</p>` : "";
 
     const live = bt.accounts && bt.accounts.is;
     let holdHtml = "";
@@ -366,52 +422,27 @@
           <th class="nosort">最新收盤</th><th class="nosort">未實現報酬(含息)</th><th class="nosort">狀態</th></tr></thead><tbody>${hr || '<tr><td colspan="6" class="muted">目前空手</td></tr>'}</tbody></table></div>
         ${nx ? `<p>下次換股（${nx.date} 收盤決定${nx.bear ? "，大盤空頭：持股上限 " + nx.target + " 檔" : ""}）：買進 ${nx.buy.map(nm).join("、") || "無"}；賣出 ${nx.sell.map(nm).join("、") || "無"}
           ${nx.backup && nx.backup.length && nx.buy.length ? `<br><span class="muted">開盤漲停買不到時依序遞補：${nx.backup.map(nm).join("、")}</span>` : ""}</p>` : ""}
-        <p class="hint">怎麼用：每週五收盤後看這張表。「續抱」的繼續拿；顯示「出場」的（週級別轉空或跌破季線）下週一開盤賣掉；
+        <p class="hint">怎麼用：每週五收盤後看這張表。「續抱」的繼續拿；顯示「出場」的（跌破季線）下週一開盤賣掉；
           空出來的位置，用當天「族群帶動推薦」排名最前面、還沒持有的股票補滿 ${bt.port_n} 檔，每檔用總資金的 1/${bt.port_n}（不足 ${bt.port_n} 檔時其餘放現金）。
           <b>0050 跌破 200 日均線時上限改為 5 檔</b>：續抱的不用賣，但持股已有 5 檔就不買新的。開盤就漲停的買不到，改買排名下一檔。平日不用動作。</p>`;
     }
 
-    el.innerHTML = `<h3>回測：預設條件的歷史表現 <small>兩段期間都參與過規則的挑選，成績偏樂觀；真正沒看過的資料請看「📒 實盤追蹤」</small></h3>
-      ${biasHtml}
+    el.innerHTML = `${longHtml()}
       ${holdHtml}
+      <details class="bt-old"><summary>近 3 年回測細節：概念股族群的影響、不同出場方式的比較</summary>
+      <p class="hint">兩段期間都參與過規則的挑選，股票也不含已下市的公司，成績偏樂觀，請以上面的長期檢驗為準。</p>
+      ${biasHtml}
       <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤買進，每檔 1/10 資金，扣實際換股成本；已計入開盤漲停買不到與大盤濾網</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${accHead}</tr><tr>${accSub}</tr></thead><tbody>${accRows}</tbody></table></div>
-      <div class="bt-curve-tabs">${ap.map((k, i) => `<button class="ghost ${i === 0 ? "cur" : ""}" data-curve="${k}">${PN[k]}</button>`).join("")}
-        <span class="muted">綠＝續抱（官方產業）　橘＝續抱（含概念股，偏高）　灰＝每週全換　藍＝0050</span></div>
-      <div id="bt-curve" class="bt-curve"></div>
       <h4 class="bt-h">🧾 單筆交易與出場方式 <small class="muted">平均已扣成本；超額為相對同期全市場（未扣成本）；持有為平均交易日數</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">出場方式</th>${head}</tr><tr>${sub}</tr></thead><tbody>${trRows}</tbody></table></div>
       <p class="hint">怎麼看：這張表的選股含概念股族群，數字同樣偏高。${both ? `「續抱」每筆的超額報酬是 ${ap.map((q) => pct(bt.periods[q].summary.trend.excess, 1)).join("／")}，
         只用官方產業分類時是 ${ap.map((q) => pct(bt.periods[q].official.trend.excess, 1)).join("／")}：比一般流動股好一點，但不足以贏過 0050。` : ""}
         <b>每週全部換股</b>的成本（每次來回 ${bt.cost}%）會吃掉大部分獲利，所以採用續抱。
         大盤濾網（0050 跌破 200 日線時上限 5 檔）能降低較早期間的回撤，但它是看過結果才選的，未必會重現。</p>
-      <p class="hint">${esc(bt.note)} 尚未出場的部位以最後收盤價計算。上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p>`;
-    const draw = (k) => {
-      const cv = bt.accounts[k].curve;
-      const box = $("#bt-curve");
-      if (btChart) { btChart.remove(); btChart = null; }
-      if (!window.LightweightCharts || !cv) return;
-      btChart = LightweightCharts.createChart(box, {
-        height: 260, layout: { background: { color: "transparent" }, textColor: "#8b98a5" },
-        grid: { vertLines: { color: "#1e2731" }, horzLines: { color: "#1e2731" } }, rightPriceScale: { borderColor: "#2a3540" },
-        timeScale: { borderColor: "#2a3540" }, localization: { priceFormatter: (p) => `${p >= 0 ? "+" : ""}${p.toFixed(0)}%` },
-      });
-      [["official", "#22c55e", "官方產業"], ["hold", "#f5a524", "含概念股"], ["weekly", "#8b98a5", "每週全換"], ["etf", "#4ea1ff", "0050"]].forEach(([key, color, title]) => {
-        if (!cv[key]) return;
-        const ser = btChart.addLineSeries({ color, lineWidth: key === "official" ? 3 : 2, title, priceLineVisible: false });
-        ser.setData(cv.dates.map((d, i) => ({ time: d, value: (cv[key][i] - 1) * 100 })));
-      });
-      btChart.timeScale().fitContent();
-    };
-    $$("[data-curve]", el).forEach((b) => b.addEventListener("click", () => {
-      $$("[data-curve]", el).forEach((x) => x.classList.toggle("cur", x === b));
-      draw(b.dataset.curve);
-    }));
-    // 圖表要在分頁顯示後才量得到寬度：切到推薦頁時再畫
-    let curKey = ap[0];
-    btRedraw = () => { if (curKey && $("#bt-curve").clientWidth) draw(curKey); };
-    $$("[data-curve]", el).forEach((b) => b.addEventListener("click", () => (curKey = b.dataset.curve)));
-    btRedraw();
+      <p class="hint">${esc(bt.note)} 尚未出場的部位以最後收盤價計算。上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p></details>`;
+    btRedraw = drawLong;   // 圖表要在分頁顯示後才量得到寬度：切到推薦頁時再畫
+    drawLong();
   }
 
   // ---------------- 大盤趨勢 ----------------
@@ -754,22 +785,23 @@
 
   // ---------------- 我的持股（只存在這台電腦的瀏覽器） ----------------
   const LS_HOLD = "twpicker.hold.v1";
-  const BUY_FEE = 0.001425, SELL_FEE = 0.001425 + 0.003;   // 手續費未計折扣；賣出含證交稅
   const N_MAX = (D.backtest && D.backtest.port_n) || 10;
   const N_BEAR = (D.backtest && D.backtest.account_rule && D.backtest.account_rule.bear_n) ?? 5;
-  let H = Object.assign({ cash: 0, realized: 0, rows: [] }, JSON.parse(localStorage.getItem(LS_HOLD) || "{}"));
+  let H = Object.assign({ cash: 0, realized: 0, disc: 10, minfee: 20, rows: [] }, JSON.parse(localStorage.getItem(LS_HOLD) || "{}"));
+  // 買進手續費（折數、每筆最低金額可在頁面設定）；賣出另加 0.3% 證交稅
+  const buyFee = (amt) => (amt > 0 ? Math.max(H.minfee, amt * 0.001425 * H.disc / 10) : 0);
+  const sellFee = (amt) => (amt > 0 ? buyFee(amt) + amt * 0.003 : 0);
   const saveHold = () => localStorage.setItem(LS_HOLD, JSON.stringify(H));
   const money = (x) => fmt(x, 0);
   const sharesTxt = (n) => {
     const lot = Math.floor(n / 1000), odd = n % 1000;
     return [lot ? `${lot} 張` : "", odd ? `${odd} 股` : ""].filter(Boolean).join(" ＋ ") || "0 股";
   };
-  // 與回測帳戶相同的續抱條件：週級別多方、站上季線、20 日均量 ≥ 500 張
+  // 與回測帳戶相同的續抱條件：站上季線、20 日均量 ≥ 500 張
   function exitWhy(s) {
     if (!s) return "";
-    if (!T(s, "w") || !isNum(s.ma60)) return "資料不足";
-    if (T(s, "w").state !== 1) return "週級別轉空";
-    if (!(s.close > s.ma60)) return "跌破季線";
+    if (!isNum(s.ma60)) return "資料不足";
+    if (!holdOk(s)) return "跌破季線";
     if (!(s.avgvol20 >= DEFAULTS.min_vol)) return "成交量太低";
     return "";
   }
@@ -781,19 +813,21 @@
     H.rows.forEach((r) => (exitWhy(byCode[r.code]) ? sells : keeps).push(r));
     const value = (r) => r.shares * (byCode[r.code] ? byCode[r.code].close : r.px);
     const total = H.cash + H.rows.reduce((a, r) => a + value(r), 0);
-    let cash = H.cash + sells.reduce((a, r) => a + value(r) * (1 - SELL_FEE), 0);
+    let cost = sells.reduce((a, r) => a + sellFee(value(r)), 0), traded = sells.reduce((a, r) => a + value(r), 0);
+    let cash = H.cash + traded - cost;
     const slot = total / N_MAX, target = Math.max(bear ? N_BEAR : N_MAX, keeps.length);
     const room = target - keeps.length, buys = [], backup = [];
     const held = new Set(H.rows.map((r) => r.code));
     for (const r of recommend(computeHeat(), 100)) {
       if (held.has(r.s.code)) continue;
       if (buys.length >= room) { if (room && backup.length < 5) backup.push(r.s); continue; }
-      const n = Math.floor(Math.min(slot, cash) / (r.s.close * (1 + BUY_FEE)));
+      const have = Math.min(slot, cash), n = Math.floor(Math.min(have / (1 + 0.001425 * H.disc / 10), have - H.minfee) / r.s.close);
       if (n < 1) continue;
-      cash -= n * r.s.close * (1 + BUY_FEE);
+      const amt = n * r.s.close, fee = buyFee(amt);
+      cash -= amt + fee; cost += fee; traded += amt;
       buys.push({ s: r.s, n });
     }
-    return { bear, sells, keeps, total, slot, target, room, buys, backup, cash, value };
+    return { bear, sells, keeps, total, slot, target, room, buys, backup, cash, value, cost, traded };
   }
 
   const REC_KEYS = Object.keys(DEFAULTS).filter((k) => k !== "top_n" && !k.startsWith("out_"));
@@ -807,7 +841,7 @@
     if (custom) warn.push("你改過推薦頁的條件，買進清單會照你的條件挑，和回測、實盤追蹤用的預設條件不同。");
     let cost = 0, mkt = 0;
     const rows = H.rows.map((r, i) => {
-      const s = byCode[r.code], c = r.shares * r.px * (1 + BUY_FEE), v = pl.value(r) * (1 - SELL_FEE), why = exitWhy(s);
+      const s = byCode[r.code], c = r.shares * r.px + buyFee(r.shares * r.px), v = pl.value(r) - sellFee(pl.value(r)), why = exitWhy(s);
       if (s) { cost += c; mkt += v; }
       return `<tr><td class="l">${s ? stockLink(s) : `<b>${esc(r.code)}</b> <span class="muted">無資料</span>`}</td><td>${esc(r.date || "–")}</td><td>${fmt(r.px)}</td>
         <td>${sharesTxt(r.shares)}</td><td>${s ? fmt(s.close) : "–"}</td><td>${money(pl.value(r))}</td><td>${s ? `${sgn(v - c)}（${pct((v / c - 1) * 100, 1)}）` : "–"}</td>
@@ -829,12 +863,13 @@
         ${pl.buys.length < pl.room ? `<p class="hint">可補 ${pl.room} 檔，但只列出 ${pl.buys.length} 檔：符合條件的股票或現金不夠，剩下的先放現金。</p>` : ""}
         ${pl.buys.some((b) => b.s.disp) ? '<p class="hint">標示「處置」的股票是分盤撮合，可能要先付全額款項。買不到或不想買，可以改買後面的候補。</p>' : ""}
         ${pl.buys.length && pl.backup.length ? `<p>開盤漲停買不到時，依序改買：${pl.backup.map(stockLink).join("、")}</p>` : ""}
-        <p>照做之後，現金約剩 <b>${money(pl.cash)}</b> 元。</p>
+        <p>照做之後，現金約剩 <b>${money(pl.cash)}</b> 元。${pl.traded > 0 ? `這次的手續費和證交稅約 <b>${money(pl.cost)}</b> 元，是買賣金額的 ${fmt((pl.cost / pl.traded) * 100, 2)}%。` : ""}</p>
         <p class="hint">股數用收盤價估算，實際成交價會不同。不到 1 張的部分要用零股下單，盤中零股 9:10 才開始撮合，成交價可能和開盤價有落差；單筆金額很小時，券商最低手續費的影響會變大。</p>`}</div>
       <div class="table-wrap"><table><thead><tr>${["股票", "買進日", "買進均價", "股數", "收盤", "市值", "未實現損益", "佔總資產", "訊號", ""].map((t, i) => `<th class="nosort ${i ? "" : "l"}">${t}</th>`).join("")}</tr></thead>
         <tbody>${rows || '<tr><td colspan="10" class="empty">還沒有持股</td></tr>'}</tbody></table></div>
-      <p class="hint">${H.rows.length ? `合計未實現損益 ${sgn(mkt - cost)} 元（已扣買賣手續費與證交稅，手續費未計折扣；不含股利，收到現金股利請自行加進可用現金）。　` : ""}已實現損益 ${sgn(H.realized)} 元</p>`;
+      <p class="hint">${H.rows.length ? `合計未實現損益 ${sgn(mkt - cost)} 元（已扣買賣手續費與證交稅，手續費照下面設定的折數；不含股利，收到現金股利請自行加進可用現金）。　` : ""}已實現損益 ${sgn(H.realized)} 元</p>`;
     $("#h-cash").value = H.cash || "";
+    $("#h-disc").value = H.disc; $("#h-minfee").value = H.minfee;
     $$("[data-buy]", el).forEach((b) => b.addEventListener("click", () => {
       $("#h-code").value = b.dataset.buy; $("#h-px").value = byCode[b.dataset.buy].close; $("#h-n").value = b.dataset.n;
       $("#h-date").value = ""; $("#h-deduct").checked = true;
@@ -845,9 +880,9 @@
       const r = H.rows[+b.dataset.sell], s = byCode[r.code];
       const px = Number(prompt(`${r.code} ${s ? s.name : ""} 全部 ${sharesTxt(r.shares)}，實際賣出價是多少？`, s ? s.close : r.px));
       if (!(px > 0)) return;
-      const got = r.shares * px * (1 - SELL_FEE);
+      const got = r.shares * px - sellFee(r.shares * px);
       H.cash = Math.round(H.cash + got);
-      H.realized = Math.round(H.realized + got - r.shares * r.px * (1 + BUY_FEE));
+      H.realized = Math.round(H.realized + got - r.shares * r.px - buyFee(r.shares * r.px));
       H.rows.splice(+b.dataset.sell, 1);
       saveHold(); renderHold();
     }));
@@ -859,12 +894,14 @@
     }));
   }
   $("#h-cash").addEventListener("change", (e) => { H.cash = Math.max(0, Number(e.target.value) || 0); saveHold(); renderHold(); });
+  $("#h-disc").addEventListener("change", (e) => { const x = Number(e.target.value); H.disc = x > 0 && x <= 10 ? x : 10; saveHold(); renderHold(); });
+  $("#h-minfee").addEventListener("change", (e) => { H.minfee = Math.max(0, Number(e.target.value) || 0); saveHold(); renderHold(); });
   $("#h-add").addEventListener("click", () => {
     const q = $("#h-code").value.trim(), px = Number($("#h-px").value), n = Math.floor(Number($("#h-n").value));
     const s = byCode[q] || S.find((x) => x.name === q), msg = $("#h-msg");
     if (!s) { msg.textContent = "找不到這檔股票。只支援上市櫃普通股，不含 ETF。"; return; }
     if (!(px > 0) || !(n > 0)) { msg.textContent = "請填買進價和股數（1 張 = 1000 股）。"; return; }
-    const pay = n * px * (1 + BUY_FEE);
+    const pay = n * px + buyFee(n * px);
     if ($("#h-deduct").checked) {
       if (pay > H.cash + 1) { msg.textContent = `現金不足：需要 ${money(pay)} 元，目前只有 ${money(H.cash)} 元。`; return; }
       H.cash = Math.max(0, Math.round(H.cash - pay));
@@ -893,6 +930,7 @@
       if (!good) throw new Error("format");
       if (H.rows.length && !confirm("匯入會取代目前的持股紀錄，要繼續嗎？")) return;
       H = { cash: x.cash, realized: isNum(x.realized) ? x.realized : 0,
+        disc: x.disc > 0 && x.disc <= 10 ? x.disc : H.disc, minfee: x.minfee >= 0 ? x.minfee : H.minfee,
         rows: x.rows.map((r) => ({ code: r.code, px: +r.px, shares: Math.floor(+r.shares), date: String(r.date || "") })) };
       saveHold(); renderHold();
       msg.textContent = "已匯入。";
@@ -916,7 +954,7 @@
         <p>${bk.asof} 收盤出現的訊號：${bk.signals.map(nm).join("、") || "沒有"}</p>
         <p class="hint"><b>進場</b>：收盤創 60 日新高、量是前 20 日均量 1.5 倍以上、近 60 日漲幅前 10%、法人 3 日買超、營收年增。<b>出場</b>：週級別轉空或跌破季線。每天收盤檢查，隔天開盤買賣，資金分配和大盤濾網與網頁推薦相同。<br>
           規則在 2026-12-23 固定，不用每天更新，漏掉的日子會自動用每日資料補算。<br>
-          <b>先不要照著買</b>：回測報酬較高（較早期間約 +120%、近一年約 +108%），但規則是用同一段歷史資料測出來的；每日波動約是 0050 的 1.7 倍，近一年最大回撤 −42%，勝率不到四成。</p></div>
+          <b>先不要照著買</b>：${LT ? `長期檢驗（${ym(LT.periods.all.from)} 起）報酬 ${pct(LT.periods.all.bk_day.total, 0)}，高於 0050 的 ${pct(LT.periods.all.etf.total, 0)}，但中途最多跌過 ${pct(LT.periods.all.bk_day.mdd, 0)}（0050 ${pct(LT.periods.all.etf.mdd, 0)}），買賣各多 ${fmt(LT.slip, 1)}% 滑價時報酬只剩 ${pct(LT.periods.all.bk_day.slip.total, 0)}。` : ""}多賺的部分還不能排除是運氣。</p></div>
       ${bk.holdings.length ? holdTable(bk.holdings) : ""}` : "";
     el.innerHTML = `<div class="panel"><h3>📒 實盤追蹤 <small>從 ${t.started} 開始，每次更新自動記下當時的推薦，之後不再修改</small></h3>
       ${has ? `<div class="mk-grid"><div class="mk-main"><div class="muted">網頁推薦（${t.from} 起，${t.days} 個交易日）</div><div class="big">${pct(t.total)}</div><div>最大回撤 ${pct(t.mdd)}</div></div>
@@ -956,8 +994,10 @@
     <p>規則依歷史資料的因子拆解訂定，並用 3 年資料分兩段比較（近 1 年與之前約 2 年；兩段都參與過挑選，不算真正的樣本外）：
       族群熱度、法人買超、<b>投信 3 日買超（排序優先）</b>、<b>營收年增 &gt; 0</b>、週／月多方、站上季線，在兩段期間都有幫助；KD、RSI&gt;60、接近 52 週新高只在其中一段有效，不納入；日級別剛翻日出只在近 1 年有效；
       RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。</p>
-    <p><b>持有規則</b>：買進後每週五檢查，週級別多方且站上季線就續抱，否則出場。每週全部換成新名單的成本太高，較早期間會由賺轉賠。
-      回測採推薦隔日開盤進場並扣除來回交易成本，固定使用預設參數；股票清單為目前上市櫃公司（不含已下市），結果偏樂觀。</p>
+    <p><b>持有規則</b>：買進後每週最後一個交易日收盤檢查，還在季線上就續抱，跌破就在下個交易日開盤賣出。平日不用動作。每週全部換成新名單的成本太高，較早期間會由賺轉賠。
+      </p>
+    <p><b>長期檢驗</b>：用 2019 年至今的資料檢查，含已下市股票，只用官方產業分類。
+      結論是目前沒有可靠證據顯示能贏過 0050，建議當觀察名單，核心資金放大盤。</p>
     <h4>📉 資金流出</h4>
     <p>族群帶動推薦的反向版：找出法人賣超且下跌的族群，再列出其中週級別轉空、跌破季線的個股。用來避開弱勢股和檢查持股；歷史資料看不出放空能穩定獲利。</p>
     <h4>🧭 大盤趨勢</h4>
@@ -971,7 +1011,7 @@
     <p>每天 16:30 以後（三大法人資料公布後）雙擊 <b>update.bat</b>，完成後重新整理此頁。自訂概念股請編輯 <b>config/concepts.json</b>，新聞關鍵字在 <b>config/news_keywords.json</b>。</p>
     <h4>⚠ 限制</h4>
     <ul><li>K 線與指標已還原除權息、股票分割與減資，所以過去的價格會比當時實際看到的低；最新收盤價不受影響。</li>
-      <li><b>概念股族群有後見之明</b>：config/concepts.json 是現在才整理的，回測成績會因此偏高，請以「只用官方產業分類」那一列為準。</li>
+      <li><b>概念股族群有後見之明</b>：config/concepts.json 是現在才整理的，近 3 年回測會因此偏高，請以不含概念股的「長期檢驗」為準。</li>
       <li>月 K 只有約 36 根，月級別 MACD 前段數值較不準；新上市股票會標示「資料不足」。</li>
       <li>消息面只看標題與摘要的關鍵字，無法理解語意。</li></ul>`;
 
@@ -1040,6 +1080,23 @@
     ${D.market ? `<span class="badge ${D.market.above ? "" : "warn"}" title="0050 相對 200 日均線">0050 ${D.market.above ? "▲站上" : "▼跌破"} 200 日線</span>` : ""}
     ${m.provisional.w ? '<span class="badge warn">週K暫定</span>' : ""}${m.provisional.m ? '<span class="badge warn">月K暫定</span>' : ""}
     　<span title="歷史資料起始 ${m.history_from}">更新於 ${m.generated}</span>`;
+
+  // 資料過期、名單漏記的提醒（依證交所休市日曆判斷）
+  function notices(now) {
+    const ss = m.sessions || [], at = (d, t) => new Date(`${d}T${t}:00+08:00`), md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}`;
+    const week = (d) => Math.floor((Date.parse(d) / 86400000 + 3) / 7), all = [m.date, ...ss], out = [];
+    const miss = ss.filter((d) => now >= at(d, "16:30"));
+    if (miss.length) out.push(`資料停在 ${md(m.date)}，之後已經有 ${miss.length}${miss.length === ss.length ? " 個以上的" : " 個"}交易日，下面的名單和訊號都過期了。請執行 update.bat。`);
+    // 每週最後交易日的名單要在下個交易日開盤前記錄才算數
+    for (let i = 0; i + 1 < all.length; i++) {
+      const d = all[i], nx = all[i + 1];
+      const noRec = i ? now >= at(d, "16:30") : D.track && D.track.latest && D.track.latest.date < d;
+      if (noRec && week(d) !== week(nx) && now < at(nx, "09:00")) out.push(`${md(d)}（該週最後交易日）的換股名單還沒記錄，請在 <b>${md(nx)} 09:00 前</b>${i ? "" : "再"}執行 update.bat，錯過就不會算進實盤追蹤。`);
+    }
+    return out;
+  }
+  $("#notice").innerHTML = notices(new Date()).map((x) => `<div class="rec-bear">⚠ ${x}</div>`).join("");
+  window.__notices = notices;   // 測試用
 
   renderMarket();
   renderGroups();

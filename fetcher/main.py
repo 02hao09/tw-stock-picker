@@ -16,10 +16,11 @@ import analyze
 import daily
 import exdiv
 import fundamentals
+import longtest
 import holidays
 import news as news_mod
 import track
-from common import CHIP_DAYS, CONFIG_DIR, HISTORY_YEARS, OUT_DIR, RAW_DIR, log, read_json, weekdays_back, write_js, write_json
+from common import CHIP_DAYS, CONFIG_DIR, HISTORY_YEARS, OUT_DIR, RAW_DIR, log, read_json, weekdays_back, write_js, write_json, write_text
 from universe import load_universe
 
 
@@ -82,6 +83,7 @@ def main():
     result["meta"]["disp_ok"] = disp is not None
     log("回測中…")
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
+    result["longtest"] = longtest.load()   # 事先算好的 2019 年至今檢驗結果，這裡只讀取
     result["market"] = analyze.market_status(P)
     result["track"] = track.run(result, P, C)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
@@ -92,12 +94,8 @@ def main():
     date_str = [d.strftime("%Y-%m-%d") for d in P["c"].index]
     for s in result["stocks"]:
         rows = analyze.kline_payload(P, s["code"], date_str)
-        path = os.path.join(kdir, f"{s['code']}.js")
-        os.makedirs(kdir, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(f'window.__kline&&window.__kline("{s["code"]}",')
-            fh.write(json.dumps(rows, separators=(",", ":")))
-            fh.write(");\n")
+        write_text(os.path.join(kdir, f"{s['code']}.js"),
+                   f'window.__kline&&window.__kline("{s["code"]}",{json.dumps(rows, separators=(",", ":"))});\n')
 
     bt = result["backtest"]
     if bt:
