@@ -72,8 +72,16 @@ def sun_signal(h, l, c):
     return pd.DataFrame(sig, index=c.index, columns=c.columns).where(ph.notna(), 0)
 
 
+def _last_nonzero(x):
+    """每格往上找最近一個非 0 的列號（含自己），沒有則為 -1。"""
+    return np.maximum.accumulate(np.where(x != 0, np.arange(len(x))[:, None], -1), axis=0)
+
+
 def sun_state(sig):
-    return sig.replace(0, np.nan).ffill().fillna(0)
+    x = sig.values
+    i = _last_nonzero(x)
+    st = np.where(i >= 0, np.take_along_axis(x, np.maximum(i, 0), axis=0), 0).astype(float)
+    return pd.DataFrame(st, index=sig.index, columns=sig.columns)
 
 
 def sun_flip(sig, state):
@@ -83,9 +91,9 @@ def sun_flip(sig, state):
 
 
 def bars_since_signal(sig):
-    pos = pd.DataFrame(np.arange(len(sig))[:, None].repeat(sig.shape[1], 1), index=sig.index, columns=sig.columns)
-    last = pos.where(sig != 0).ffill()
-    return pos - last
+    i = _last_nonzero(sig.values)
+    out = np.where(i >= 0, np.arange(len(sig))[:, None] - i, np.nan)
+    return pd.DataFrame(out, index=sig.index, columns=sig.columns)
 
 
 def period_keys(index, freq):
@@ -131,19 +139,18 @@ def asof_period_state(h, l, c, freq):
     return state, sig
 
 
-def stamina(h, l, c, sig, flip, col):
-    """最近一次翻轉的續航力：翻轉後 3 根內沒有反向訊號，且收盤沒回到翻轉 K 棒的另一端。"""
-    s = sig[col].values
-    nz = np.nonzero(flip[col].values)[0]
+def stamina(h, l, c, s, flip):
+    """單一股票（各參數為一維陣列）最近一次翻轉的續航力：翻轉後 3 根內沒有反向訊號，且收盤沒回到翻轉 K 棒的另一端。"""
+    nz = np.nonzero(flip)[0]
     if len(nz) == 0:
         return None
     i = nz[-1]
     after = slice(i + 1, min(i + 1 + STAMINA_BARS, len(s)))
-    cc = c[col].values[after]
+    cc = c[after]
     if s[i] == 1:
-        failed = (s[after] == -1).any() or (cc < l[col].values[i]).any()
+        failed = (s[after] == -1).any() or (cc < l[i]).any()
     else:
-        failed = (s[after] == 1).any() or (cc > h[col].values[i]).any()
+        failed = (s[after] == 1).any() or (cc > h[i]).any()
     if failed:
         return "失敗"
     return "確認" if len(cc) >= STAMINA_BARS else "觀察中"
@@ -168,18 +175,20 @@ def timeframe_summary(h, l, c):
                           | ~above.shift(3, fill_value=False))).iloc[-1]
     nbars = c.notna().sum()
 
-    last_state, last_sig = state.iloc[-1], flip.iloc[-1]
+    # 逐檔取值時用 dict 和一維陣列，比每次查 pandas 快很多
+    last_state, last_sig, nbars, mid_cross = (x.to_dict() for x in (state.iloc[-1], flip.iloc[-1], nbars, mid_cross))
+    H_, L_, C_, SIG, FLIP = (x.values.T for x in (h, l, c, sig, flip))
 
     def last(df, n=1):
-        return df.iloc[-n] if len(df) >= n else pd.Series(np.nan, index=df.columns)
+        return (df.iloc[-n] if len(df) >= n else pd.Series(np.nan, index=df.columns)).to_dict()
 
     L = {k: last(x) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist, mid=mid, up=up, lo=lo, pctb=pctb, c=c, k=kk, d=dd).items()}
     P = {k: last(x, 2) for k, x in dict(r=r, dif=dif, dea=dea, hist=hist, k=kk, d=dd).items()}
-    since_last = since.iloc[-1]
+    since_last = since.iloc[-1].to_dict()
     sig_dates = sig.index
 
     out = {}
-    for code in c.columns:
+    for j, code in enumerate(c.columns):
         n = int(nbars[code])
         if n == 0 or pd.isna(L["c"][code]):
             continue
@@ -221,8 +230,8 @@ def timeframe_summary(h, l, c):
             "sig": sg,
             "since": None if pd.isna(bs) else int(bs),
             "sig_date": None if sig_idx is None else sig_dates[sig_idx].strftime("%Y-%m-%d"),
-            "sig_type": None if sig_idx is None else int(flip[code].iloc[sig_idx]),
-            "stamina": stamina(h, l, c, sig, flip, code),
+            "sig_type": None if sig_idx is None else int(FLIP[j][sig_idx]),
+            "stamina": stamina(H_[j], L_[j], C_[j], SIG[j], FLIP[j]),
             "rsi": _r(L["r"][code]), "rsi_prev": _r(P["r"][code]),
             "dif": _r(L["dif"][code], 3), "dea": _r(L["dea"][code], 3),
             "hist": _r(L["hist"][code], 3), "hist_prev": _r(P["hist"][code], 3),

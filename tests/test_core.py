@@ -5,7 +5,8 @@ import sys
 import tempfile
 import threading
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "fetcher"))
 import analyze  # noqa: E402
 import common  # noqa: E402
+import daily  # noqa: E402
 import holidays  # noqa: E402
 import longtest  # noqa: E402
 import minute  # noqa: E402
@@ -80,13 +82,75 @@ class Account(unittest.TestCase):
     def test_buy_next_open_with_cost(self):
         O = np.array([[10, 10], [20, 10], [22, 10], [22, 10]], float)
         r = self.run_sim(O, O.copy())
-        self.assertAlmostEqual(r["nav"][-1], (1 - 0.001425) * 1.1)      # 第 1 天開盤 20 買進，不是決定日的 10
+        self.assertAlmostEqual(r["nav"][-1], 1.1 / 1.001425)      # 第 1 天開盤 20 買進，不是決定日的 10
         r = self.run_sim(O, O.copy(), slip=0.003)
-        self.assertAlmostEqual(r["nav"][-1], (1 - 0.004425) * 1.1)
+        self.assertAlmostEqual(r["nav"][-1], 1.1 / 1.004425)
 
     def test_limit_up_open_goes_to_backup(self):
         O = np.array([[10, 10], [11, 10], [11, 10], [11, 10]], float)
         self.assertEqual(self.run_sim(O, O.copy(), fill="open")["cur"], [1])
+
+
+    def test_positions_are_not_rebalanced(self):
+        # 兩檔各買一半，A 漲一倍後再漲一倍、B 不動：放著不調整是 0.5×4＋0.5＝2.5 倍，每天調回一半一半會是 2.25 倍
+        O = np.array([[10, 10], [10, 10], [20, 10], [40, 10], [40, 10]], float)
+        ok = np.ones(O.shape, bool)
+        r = analyze._sim_account([0], 0, [1, 2, 3], {0: [0, 1]}, O, O, O, O, ok, ok, n=2)
+        self.assertAlmostEqual(r["nav"][-1], 2.5 / 1.001425)
+        self.assertAlmostEqual(sum(r["pos"].values()) + r["cash"], r["nav"][-1])
+
+
+class DailyCache(unittest.TestCase):
+    """官方資料會更正、也會暫時查不到，不能把這兩種情況永久存下來。"""
+    D = date.today() - timedelta(days=30)
+    FULL = {"1101": [1, 1, 1, 1]}
+
+    def sync(self, kind, twse, tpex):
+        jobs = {(kind, "twse"): (None, lambda d: twse), (kind, "tpex"): (None, lambda d: tpex)}
+        with mock.patch.dict(daily.JOBS, {k: (daily.JOBS[k][0], fn) for k, (_, fn) in jobs.items()}), mock.patch.object(daily, "log"):
+            return daily.sync(kind, [self.D])
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        jobs = {(k, m): (os.path.join(self.dir.name, k), None) for k, m in daily.JOBS}
+        for p in (mock.patch.dict(daily.JOBS, jobs), mock.patch.object(daily.holidays, "closed", lambda d: False)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.dir.cleanup)
+
+    def path(self, kind, m):
+        return daily.cache_path(kind, m, self.D)
+
+    def test_same_day_file_is_fetched_again_once(self):
+        self.sync("chip", self.FULL, self.FULL)
+        t = datetime(self.D.year, self.D.month, self.D.day, 18).timestamp()
+        os.utime(self.path("chip", "twse"), (t, t))   # 資料日當晚存的
+        new = {"1101": [2, 2, 2, 2]}
+        self.assertEqual(self.sync("chip", new, new), {self.D})
+        self.assertEqual(common.read_json(self.path("chip", "twse")), new)
+        self.assertEqual(common.read_json(self.path("chip", "tpex")), self.FULL)   # 隔天以後存的不用再抓
+        self.assertEqual(self.sync("chip", self.FULL, self.FULL), set())
+
+    def test_failed_refetch_keeps_old_file(self):
+        self.sync("chip", self.FULL, self.FULL)
+        t = datetime(self.D.year, self.D.month, self.D.day, 18).timestamp()
+        os.utime(self.path("chip", "twse"), (t, t))
+        self.sync("chip", None, None)
+        self.assertEqual(common.read_json(self.path("chip", "twse")), self.FULL)
+
+    def test_temporary_gap_is_not_a_holiday(self):
+        self.sync("price", self.FULL, None)            # 上櫃暫時查不到
+        self.assertFalse(os.path.exists(self.path("price", "tpex")))
+        self.assertEqual(daily.load("price", [self.D]), {})
+        self.sync("chip", None, None)                  # 有行情卻沒有法人資料
+        self.assertFalse(os.path.exists(self.path("chip", "twse")))
+        self.sync("price", self.FULL, self.FULL)
+        self.assertEqual(list(daily.load("price", [self.D])), [self.D])
+
+    def test_both_markets_empty_is_a_holiday(self):
+        self.sync("price", None, None)
+        self.assertEqual(common.read_json(self.path("price", "twse")), {})
+        self.assertFalse(daily._need("price", "twse", self.D))
 
 
 class Adjust(unittest.TestCase):

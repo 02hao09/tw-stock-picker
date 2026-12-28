@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
@@ -30,22 +31,29 @@ def main():
     args = ap.parse_args()
     t0 = time.time()
 
-    universe = load_universe(refresh=not args.skip_fetch)
+    # 不同網站同時抓；同一網站的間隔由 common.http_get 統一控制，不會因此變密集
+    pool = ThreadPoolExecutor(8)
+    if not args.skip_fetch:
+        holidays.refresh()   # 抓行情時要用來判斷休市日
+        log("同步行情、法人、除權息、基本面與新聞…（第一次執行會比較久）")
+        jobs = {k: pool.submit(fn) for k, fn in (("exdiv", exdiv.refresh), ("revenue", fundamentals.fetch_revenue),
+                                                 ("epsm", fundamentals.fetch_eps_margin), ("news", news_mod.fetch_news))}
+    universe_job = pool.submit(load_universe, refresh=not args.skip_fetch)
     concepts = read_json(os.path.join(CONFIG_DIR, "concepts.json"), {})
 
     price_dates = weekdays_back(365 * HISTORY_YEARS + 10)
     chip_dates = weekdays_back(int(CHIP_DAYS * 7 / 5) + 20)
-    if not args.skip_fetch:
-        holidays.refresh()
-        log("同步除權息資料…")
-        exdiv.refresh()
-        log("同步三大法人資料…")
-        daily.sync("chip", chip_dates)
-        log("同步日 K 資料…（第一次執行會比較久）")
-        daily.sync("price", price_dates)
+    sync_job = pool.submit(lambda: (daily.sync("price", price_dates), daily.sync("chip", chip_dates))) if not args.skip_fetch else None
 
-    price = daily.load("price", price_dates)
-    chip = daily.load("chip", chip_dates)
+    # 等網路的同時先讀舊的快取，抓完後只補讀有變動的日期
+    price, chip = daily.load("price", price_dates), daily.load("chip", chip_dates)
+    if sync_job:
+        for old, kind, days in zip((price, chip), ("price", "chip"), sync_job.result()):
+            for d in days:
+                old.pop(d, None)
+            old.update(daily.load(kind, days))
+        jobs["exdiv"].result()
+    universe = universe_job.result()
     if len(price) < 60:
         log("✖ 價格資料不足 60 個交易日，請再執行一次 update.bat 補抓")
         sys.exit(1)
@@ -67,12 +75,8 @@ def main():
         valuation, revenue, epsm, news = (f.get(k, {}) for k in ("valuation", "revenue", "epsm", "news"))
         disp = f.get("disp")
     else:
-        log("抓取基本面與新聞…")
-        valuation = fundamentals.fetch_valuation(last_date)
-        revenue = fundamentals.fetch_revenue()
-        epsm = fundamentals.fetch_eps_margin()
-        news = news_mod.fetch_news()
-        disp = fundamentals.fetch_disposition(last_date)
+        jobs["valuation"], jobs["disp"] = (pool.submit(fn, last_date) for fn in (fundamentals.fetch_valuation, fundamentals.fetch_disposition))
+        valuation, revenue, epsm, news, disp = (jobs[k].result() for k in ("valuation", "revenue", "epsm", "news", "disp"))
         # 某個來源暫時抓不到時沿用上次的資料：少了 EPS 或營收，推薦名單會整批消失
         old = read_json(fund_cache, {})
         valuation, revenue, epsm = ({**old.get(k, {}), **x} for k, x in (("valuation", valuation), ("revenue", revenue), ("epsm", epsm)))
@@ -96,10 +100,12 @@ def main():
     log("輸出 K 線資料…")
     kdir = os.path.join(OUT_DIR, "kline")
     date_str = [d.strftime("%Y-%m-%d") for d in P["c"].index]
-    for s in result["stocks"]:
-        rows = analyze.kline_payload(P, s["code"], date_str)
-        write_text(os.path.join(kdir, f"{s['code']}.js"),
-                   f'window.__kline&&window.__kline("{s["code"]}",{json.dumps(rows, separators=(",", ":"))});\n')
+    def write_kline(code):
+        rows = analyze.kline_payload(P, code, date_str)
+        write_text(os.path.join(kdir, f"{code}.js"), f'window.__kline&&window.__kline("{code}",{json.dumps(rows, separators=(",", ":"))});\n')
+
+    list(pool.map(write_kline, [s["code"] for s in result["stocks"]]))
+    pool.shutdown()
 
     bt = result["backtest"]
     if bt:

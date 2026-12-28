@@ -282,6 +282,7 @@ EXITS = {
     "trend": ("續抱：每週五檢查，跌破季線才出場", 120),
 }
 PORT_N = 10   # 模擬帳戶持股檔數
+MIN_SLOT = 0.05   # 剩餘現金不到一檔份額的 5% 就不買（同 assets/app.js 的 holdPlan）
 LIMIT = 0.095  # 漲跌停判斷門檻（台股 ±10%，留一點 tick 誤差）
 # 模擬帳戶預設設定（2026-12 驗證：0050 跌破 200 日線時持股上限 5 檔，樣本外最大回撤 -28%→-17%、報酬 +60%→+66%；
 # 樣本內報酬 +120%→+115%、回撤不變。空頭時不買新股或全部出清在樣本外更好，但樣本內傷害大，故取折衷）
@@ -299,22 +300,22 @@ def hold_ok(close, ma60):
 
 
 def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=PORT_N, buffer=True,
-                 bear=None, bear_n=None, fill=None, slot=True, slip=0.0):
-    """模擬帳戶：rb 日收盤選股，隔日開盤成交。
+                 bear=None, bear_n=None, fill=None, slip=0.0):
+    """模擬帳戶：rb 日收盤選股，隔日開盤成交。資金算法和網頁「我的持股」的換股清單相同：
+    買進時投入總資產的 1/n（現金不夠就用剩下的），之後放著不調整，漲多的部位會自然變大。
+    （2026-12-28 以前是每天免費調回每檔 1/n，和實際操作不同。）
 
     buffer：續抱（持股仍符合 hold_ok 就不賣）；False＝每週全部換新。
     bear / bear_n：bear[k] 為 True（大盤空頭）時，持股上限改為 bear_n 檔（仍符合續抱的不會被迫賣出）；
                    bear_n=-1 表示空頭時全部出清。
     fill："open"＝開盤就漲停視為買不到（跌停開盤賣不掉，隔天再賣）；"locked"＝只有一字漲跌停才算；None＝不考慮。
           買不到時依推薦排名往下遞補。
-    slot：每檔固定 1/n 資金，不足 n 檔時其餘放現金（False＝持股不足時平均分配全部資金）。
     slip：每次買、賣各多付的滑價比例（0.003＝0.3%）。
     """
-    n_days = len(Cl)
-    rbset = set(rb)
-    eq, cur, nav, turns = 1.0, [], [], []
-    pending, entered, stuck = None, {}, set()
-    skipped = 0
+    n_days, rbset = len(Cl), set(rb)
+    buy_fee, sell_fee = 0.001425 + slip, 0.004425 + slip
+    cash, pos, entered, nav, turns = 1.0, {}, {}, [], []   # pos：每檔目前的市值
+    pending, stuck, skipped = None, set(), 0
 
     def blocked(k, j, up):
         if fill is None:
@@ -336,32 +337,42 @@ def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=
                         break
                     if j in target:
                         continue
-                    if j not in cur and blocked(k, j, True):
+                    if j not in pos and blocked(k, j, True):
                         skipped += 1
                         continue
                     target.append(j)
             elif stuck:
-                target = [j for j in cur if j not in stuck]
+                target = [j for j in pos if j not in stuck]
             if target is not None:
-                sells = [j for j in cur if j not in target]
-                stay = [j for j in sells if blocked(k, j, False)]
-                stuck = set(stay)
-                new = target + stay
-                ns, nb = len(sells) - len(stay), len([j for j in new if j not in cur])
-                ds = (max(n, len(cur)) if slot else len(cur)) or 1
-                db = (max(n, len(new)) if slot else len(new)) or 1
-                eq *= 1 - (ns / ds * (0.001425 + 0.003 + slip) + nb / db * (0.001425 + slip))
+                total, traded = cash + sum(pos.values()), 0.0
+                sells = [j for j in pos if j not in target]
+                stuck = {j for j in sells if blocked(k, j, False)}
+                for j in sells:
+                    if j not in stuck:
+                        traded += pos[j]
+                        cash += pos.pop(j) * (1 - sell_fee)
+                        del entered[j]
+                slot = (cash + sum(pos.values())) / n
+                for j in target:
+                    amt = min(slot, cash)
+                    if j in pos or amt < slot * MIN_SLOT:
+                        continue
+                    cash -= amt
+                    pos[j], entered[j] = amt / (1 + buy_fee), k
+                    traded += amt
                 if pending is not None:
-                    turns.append((ns / ds + nb / db) / 2)
-                entered = {j: entered.get(j, k) for j in new}
-                cur, pending = new, None
-            if cur and k + 1 < n_days:
-                rr = np.clip(np.nan_to_num(O[k + 1, cur] / O[k, cur] - 1), -0.5, 1.0)
-                eq *= 1 + float(rr.sum()) / (max(n, len(cur)) if slot else len(cur))
-            nav.append(eq)
+                    turns.append(traded / total / 2)
+                elif turns:   # 跌停延後賣出的，算進上一次換股
+                    turns[-1] += traded / total / 2
+                pending = None
+            if k + 1 < n_days:
+                for j in pos:
+                    r = O[k + 1, j] / O[k, j] - 1
+                    pos[j] *= 1 + (min(max(r, -0.5), 1.0) if r == r else 0.0)
+            nav.append(cash + sum(pos.values()))
         if k in rbset:
-            pending = _plan(k, cur, picks_by_day, hold_ok, liquid, n, buffer, bear, bear_n)
-    return {"nav": nav, "turns": turns, "cur": cur, "entered": entered, "pending": pending, "skipped": skipped}
+            pending = _plan(k, list(pos), picks_by_day, hold_ok, liquid, n, buffer, bear, bear_n)
+    return {"nav": nav, "turns": turns, "cur": list(pos), "pos": pos, "cash": cash, "entered": entered, "pending": pending, "skipped": skipped}
 
 
 def _plan(k, cur, picks_by_day, hold_ok, liquid, n, buffer, bear, bear_n):
@@ -417,7 +428,33 @@ def revenue_panel(rev_dir, index, codes):
     return out
 
 
-def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=None, detail=None):
+def _signals(P, C, universe, rev_dir):
+    """回測要用的每日指標（日 × 股票 的陣列）。和族群分類無關，兩份回測共用一次計算。"""
+    codes = [x for x in P["c"].columns if x in universe]
+    h, l, c, v, a = (P[k][codes] for k in ("h", "l", "c", "v", "a"))
+    Cx = {k: C[k].reindex(columns=codes, fill_value=0) for k in ("t", "all")}
+    px = P["raw"][codes].reindex(Cx["all"].index)
+    sig = ind.sun_signal(h, l, c)
+    state = ind.sun_state(sig)
+    since = ind.bars_since_signal(ind.sun_flip(sig, state))
+    w_state, w_sig = ind.asof_period_state(h, l, c, "W")
+    m_state, _ = ind.asof_period_state(h, l, c, "M")
+    daily = {   # 以價格日期為列
+        "ret3": (c / c.shift(WIN) - 1) * 100, "amt3": a.rolling(WIN).sum(), "base3": a.shift(WIN).rolling(20).mean() * WIN,
+        "avgvol20": v.rolling(20).mean() / 1000, "d_sig_recent": (state == 1) & (since <= 2),
+        "w_state": w_state, "m_state": m_state, "rsi": ind.rsi(c), "close": c, "ma60": c.rolling(60).mean(),
+    }
+    if rev_dir:
+        daily["rev_yoy"] = revenue_panel(rev_dir, c.index, codes)
+    chip = {    # 以法人資料日期為列
+        "inst3": (Cx["all"] * px).rolling(WIN).sum() / 1e8, "trust3": (Cx["t"] * px).rolling(WIN).sum() / 1e8,
+        "t_streak": streak_panel(Cx["t"]),
+    }
+    return {"daily": {k: x.values for k, x in daily.items()}, "chip": {k: x.values for k, x in chip.items()},
+            "state": state.values, "w_sig": w_sig.values}
+
+
+def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=None, detail=None, signals=None):
     """用預設參數重跑每一天的推薦，分「較早期間（oos）」與「近一年（is）」兩段統計。
 
     (1) 單筆交易：推薦隔天開盤進場，持有 5/10 日或依出場規則；報酬已扣來回成本。
@@ -428,28 +465,12 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     detail：傳入空 dict 時只算每日名單與續抱條件並存進去，不做統計（longtest.py 用）。
     """
     codes = [x for x in P["c"].columns if x in universe]
-    o, h, l, c, v, a = (P[k][codes] for k in ("o", "h", "l", "c", "v", "a"))
+    o, h, l, c = (P[k][codes] for k in ("o", "h", "l", "c"))
     if len(C["all"]) < 30:
         return None
-    Cx = {k: df.reindex(columns=codes, fill_value=0) for k, df in C.items()}
-    cidx = Cx["all"].index
-
-    sig = ind.sun_signal(h, l, c)
-    state = ind.sun_state(sig)
-    since = ind.bars_since_signal(ind.sun_flip(sig, state))
-    w_state, w_sig = ind.asof_period_state(h, l, c, "W")
-    m_state, _ = ind.asof_period_state(h, l, c, "M")
-    r = ind.rsi(c)
-    ma60 = c.rolling(60).mean()
-    ret3 = (c / c.shift(WIN) - 1) * 100
-    avgvol20 = v.rolling(20).mean() / 1000
-    base_amt = a.shift(WIN).rolling(20).mean()
-    amt3 = a.rolling(WIN).sum()
-    px = P["raw"][codes].reindex(cidx)
-    inst3 = (Cx["all"] * px).rolling(WIN).sum() / 1e8
-    t_streak = streak_panel(Cx["t"])
-    trust3 = (Cx["t"] * px).rolling(WIN).sum() / 1e8
-    yoy = revenue_panel(rev_dir, c.index, codes) if rev_dir else None
+    cidx = C["all"].index
+    S = signals or _signals(P, C, universe, rev_dir)
+    avgvol20 = S["daily"]["avgvol20"]
 
     groups = build_groups(universe, concepts, codes)
     gnames = list(groups)
@@ -464,11 +485,11 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     n_days = len(c.index)
     wk = ind.period_keys(c.index, "W").values
     week_end = np.append(wk[1:] != wk[:-1], week_done(c.index[-1]))
-    hold = hold_ok(Cl, ma60.values)
+    hold = hold_ok(Cl, S["daily"]["ma60"])
     exit_mask = {
         "hold20": np.zeros_like(Cl, dtype=bool),
-        "sunset": state.values == -1,
-        "w_sunset_close": (w_sig.values == -1) & week_end[:, None],
+        "sunset": S["state"] == -1,
+        "w_sunset_close": (S["w_sig"] == -1) & week_end[:, None],
         "trend": ~hold & week_end[:, None],
     }
     split = pd.Timestamp(TUNE_START)
@@ -487,16 +508,8 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     for d in pick_days:
         i = c.index.get_loc(d)
         pp = per(d)
-        x = {
-            "ret3": ret3.iloc[i].values, "amt3": amt3.iloc[i].values, "base3": base_amt.iloc[i].values * WIN,
-            "inst3": inst3.loc[d].values, "avgvol20": avgvol20.iloc[i].values,
-            "d_sig_recent": (state.iloc[i].values == 1) & (since.iloc[i].values <= 2),
-            "w_state": w_state.iloc[i].values, "m_state": m_state.iloc[i].values,
-            "rsi": r.iloc[i].values, "close": c.iloc[i].values, "ma60": ma60.iloc[i].values,
-            "t_streak": t_streak.loc[d].values, "trust3": trust3.loc[d].values,
-        }
-        if yoy is not None:
-            x["rev_yoy"] = yoy.iloc[i].values
+        ci = cidx.get_loc(d)
+        x = {**{k: a[i] for k, a in S["daily"].items()}, **{k: a[ci] for k, a in S["chip"].items()}}
         picks = recommend_cross_section(x, M, DEFAULTS)
         picks_by_day[i] = picks
         if detail is not None:
@@ -505,7 +518,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
         if i + maxh >= n_days:
             continue
         entry = O[i + 1]
-        valid = ~np.isnan(entry) & (avgvol20.iloc[i].values >= DEFAULTS["min_vol"])
+        valid = ~np.isnan(entry) & (avgvol20[i] >= DEFAULTS["min_vol"])
         for hz in horizons:
             gross = (Cl[i + hz] / entry - 1) * 100
             gv = gross[valid & ~np.isnan(gross)]
@@ -542,7 +555,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
 
     if detail is not None:
         detail.update(codes=codes, O=O, H=Hi, L=Lo, Cl=Cl, hold=hold, week_end=week_end, rec=picks_by_day, weak=weak_by_day,
-                      liquid=avgvol20.values >= DEFAULTS["min_vol"])
+                      liquid=avgvol20 >= DEFAULTS["min_vol"])
         return None
 
     periods = {}
@@ -566,7 +579,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     # ---------- 模擬帳戶 ----------
     reb_days = [i for i in sorted(picks_by_day) if week_end[i]]
     etf = P["c"]["0050"].values if "0050" in P["c"] else None
-    liquid = (avgvol20.values >= DEFAULTS["min_vol"])
+    liquid = (avgvol20 >= DEFAULTS["min_vol"])
     bear = market_bear(P, c.index, ACCOUNT["bear"] or "ma200")
     bears = {m: market_bear(P, c.index, m) for m in ("ma200", "week")} if variants else {}
     if variants:   # 變體裡的 bear 可用字串指定
@@ -646,7 +659,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
         "periods": periods, "accounts": accounts, "variants": var_out,
         "account_rule": dict(ACCOUNT),
         "note": (f"使用預設參數；推薦隔日開盤進場，報酬已扣來回成本 {COST}%；基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本）。"
-                 "模擬帳戶：每檔固定 1/10 資金（不足 10 檔的部分放現金）；開盤漲停視為買不到、依排名遞補，開盤跌停賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
+                 "模擬帳戶：買進時每檔投入總資金的 1/10，之後放著不調整（不足 10 檔的部分放現金）；開盤漲停視為買不到、依排名遞補，開盤跌停賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
                  "基本面只套用營收年增>0（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
     }
 
@@ -657,6 +670,7 @@ def backtest_both(P, C, universe, concepts, **kw):
     config/concepts.json 的概念股族群是事後整理的，拿來回測過去等於提早知道哪些題材會紅，成績會偏高；
     官方產業分類沒有這個問題，兩者的差距就是可能的高估幅度。
     """
+    kw["signals"] = _signals(P, C, universe, kw.get("rev_dir"))
     bt = backtest(P, C, universe, concepts, **kw)
     if not bt:
         return bt

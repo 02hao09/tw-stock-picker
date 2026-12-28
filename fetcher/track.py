@@ -167,7 +167,7 @@ def _replay(P, acc, first, rb, picks, hold_ok, liquid):
                                n=n, fill=acc["fill"], bear=bear if acc["bear"] else None, bear_n=acc["bear_n"])
     nav, cur, entered = list(sim["nav"]), sim["cur"], sim["entered"]
     if nav and cur:   # 模擬以開盤價計值；最新一天補上「開盤→收盤」
-        nav[-1] *= 1 + float(np.nan_to_num(Cl[last, cur] / O[last, cur] - 1).sum()) / max(n, len(cur))
+        nav[-1] = sim["cash"] + sum(x * float(np.nan_to_num(Cl[last, j] / O[last, j], nan=1.0)) for j, x in sim["pos"].items())
     e = P["c"]["0050"].values, P["o"]["0050"].values
     # nav[i] 對應第 first+1+i 日結束後、下一個開盤時的淨值；0050 用同樣的時間點
     etf = lambda k: (e[1][k + 1] if k < last else e[0][last]) / e[1][first + 1]

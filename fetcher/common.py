@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -29,6 +30,10 @@ _last_call = {}
 _lock = threading.Lock()
 _session = requests.Session()
 _session.headers.update(HEADERS)
+
+
+if hasattr(sys.stdout, "reconfigure"):   # 輸出被導向檔案時可能是 cp950，印不出 ⚠ 這類符號也不要中斷程式
+    sys.stdout.reconfigure(errors="replace")
 
 
 def log(msg):
@@ -133,8 +138,3 @@ def weekdays_back(n_days, end=None):
             out.append(d)
         d -= timedelta(days=1)
     return out
-
-
-def is_final_for_cache(d):
-    """今天的資料可能還沒公布，不能把『沒資料』永久快取。"""
-    return d < date.today()

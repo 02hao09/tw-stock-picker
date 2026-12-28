@@ -309,7 +309,7 @@
     const P = LT.periods, A = P.all, yrs = fmt((new Date(A.to) - new Date(A.from)) / 31557600000, 1), slip = `${fmt(LT.slip, 1)}%`;
     const span = (k) => `${ym(P[k].from)}～${ym(P[k].to)}`;
     const vs = (x, y) => (x > y ? "贏過" : "輸給");
-    const sure = ["base_split", "bk_day", "bk_split"].some((k) => A[k].t >= 2);
+    const sure = ["base_split", "bk_day", "bk_split"].some((k) => A[k].slip.t >= 3);   // 試過約 40 種規則，門檻要比單一檢驗的 2 高
     const RW = [["etf", "0050 買進持有"], ["base_fri", "網頁推薦規則：每週五換股"], ["base_split", "網頁推薦規則：分五天換股"],
       ["bk_day", "領漲股突破：每天檢查 <small class='muted'>（實盤觀察中）</small>"], ["bk_split", "領漲股突破：分五天換股"]];
     const row = ([k, lbl]) => `<tr><td class="l">${lbl}</td>${LT_PER.map((p) => `<td>${pct(P[p][k].total, 0)}</td><td>${pct(P[p][k].mdd, 0)}</td>`).join("")}
@@ -321,7 +321,7 @@
       <div class="rec-bear"><b>${sure ? "⚠ 過去的成績不代表未來" : "⚠ 目前沒有可靠證據顯示這兩套策略能贏過 0050"}</b>
         <ul><li><b>網頁推薦規則</b>（分五天換股）：前 5 年 ${pct(P.new.base_split.total, 0)}，${vs(P.new.base_split.total, P.new.etf.total)} 0050 的 ${pct(P.new.etf.total, 0)}；2024/3 之後 ${pct(P.seen.base_split.total, 0)}，${vs(P.seen.base_split.total, P.seen.etf.total)} 0050 的 ${pct(P.seen.etf.total, 0)}。加上滑價後，${yrs} 年共 ${pct(A.base_split.slip.total, 0)}，0050 是 ${pct(A.etf.total, 0)}。</li>
           <li><b>領漲股突破</b>（每天檢查）：${yrs} 年 ${pct(A.bk_day.total, 0)}，但最大回撤 ${pct(A.bk_day.mdd, 0)}${y22 ? `，2022 年 ${pct(y22.bk_day, 0)}（0050 ${pct(y22.etf, 0)}）` : ""}。</li>
-          ${sure ? "" : "<li>扣掉跟著大盤漲跌的部分後，兩套策略多賺的都不夠明顯，還不能排除只是運氣。</li>"}
+          ${sure ? "" : "<li>扣掉跟著大盤漲跌的部分後，兩套策略多賺的都不夠明顯。前後試過約 40 種規則，挑出來的本來就容易好看，還不能排除只是運氣。</li>"}
           <li>成績偏樂觀：選股規則是看 2024/3 之後的資料訂的，網頁推薦的出場規則是 2026-12-27 看過全部期間後改的（只看季線）。真正沒看過的資料只有「📒 實盤追蹤」。</li></ul></div>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${LT_PER.map((p) => `<th class="nosort" colspan="2">${LT_NAME[p]}<br><span class="muted">${span(p)}</span></th>`).join("")}<th class="nosort" colspan="2">全部，加計滑價<br><span class="muted">買賣各 ${slip}</span></th></tr>
         <tr>${'<th class="nosort">總報酬</th><th class="nosort">最大回撤</th>'.repeat(4)}</tr></thead><tbody>${RW.map(row).join("")}</tbody></table></div>
@@ -336,7 +336,7 @@
       <div class="table-wrap"><table><thead><tr><th class="nosort l">策略</th><th class="nosort l">期間</th><th class="nosort">每週最後交易日</th>${[1, 2, 3, 4].map((n) => `<th class="nosort">早 ${n} 天</th>`).join("")}<th class="nosort">同期 0050</th></tr></thead>
         <tbody>${shiftRow("new", "rec", "網頁推薦規則")}${shiftRow("seen", "rec", "網頁推薦規則")}${shiftRow("new", "bk", "領漲股突破")}${shiftRow("seen", "bk", "領漲股突破")}</tbody></table></div>
       <p class="hint">算法：${fmt(LT.stocks, 0)} 檔普通股，含 ${LT.gone} 檔後來下市的公司；族群只用官方產業分類，不含 config/concepts.json（那份清單是現在整理的，回測會偏高），所以和網頁實際推薦的名單不完全相同。
-        收盤後選股、隔日開盤買賣，已扣手續費與證交稅，開盤漲停視為買不到，0050 跌破 200 日均線時最多持有 5 檔，股利再投入。沒有納入 EPS、新聞與處置股限制。</p>`;
+        收盤後選股、隔日開盤買賣，已扣手續費與證交稅，開盤漲停視為買不到，0050 跌破 200 日均線時最多持有 5 檔，股利再投入。買進時每檔投入總資金的 1/10，之後放著不調整。沒有納入 EPS、新聞與處置股限制。</p>`;
   }
   let ltChart = null;
   function drawLong() {
@@ -432,7 +432,7 @@
       <details class="bt-old"><summary>近 3 年回測細節：概念股族群的影響、不同出場方式的比較</summary>
       <p class="hint">兩段期間都參與過規則的挑選，股票也不含已下市的公司，成績偏樂觀，請以上面的長期檢驗為準。</p>
       ${biasHtml}
-      <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤買進，每檔 1/10 資金，扣實際換股成本；已計入開盤漲停買不到與大盤濾網</small></h4>
+      <h4 class="bt-h">💼 模擬帳戶 <small class="muted">每週最後一個交易日收盤後選股，隔日開盤買進，買進時每檔投入 1/10 資金、之後不調整，扣實際換股成本；已計入開盤漲停買不到與大盤濾網</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${accHead}</tr><tr>${accSub}</tr></thead><tbody>${accRows}</tbody></table></div>
       <h4 class="bt-h">🧾 單筆交易與出場方式 <small class="muted">平均已扣成本；超額為相對同期全市場（未扣成本）；持有為平均交易日數</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">出場方式</th>${head}</tr><tr>${sub}</tr></thead><tbody>${trRows}</tbody></table></div>
@@ -899,7 +899,7 @@
       if (held.has(r.s.code)) continue;
       if (buys.length >= room) { if (room && backup.length < 5) backup.push(r.s); continue; }
       const have = Math.min(slot, cash), n = Math.floor(Math.min(have / (1 + 0.001425 * H.disc / 10), have - H.minfee) / r.s.close);
-      if (n < 1) continue;
+      if (n < 1 || have < slot * 0.05) continue;   // 剩餘現金太少就不買（同 fetcher/analyze.py 的 MIN_SLOT）
       const amt = n * r.s.close, fee = buyFee(amt);
       cash -= amt + fee; cost += fee; traded += amt;
       buys.push({ s: r.s, n });
@@ -926,6 +926,8 @@
         <td>${!s ? '<span class="muted">請自行判斷</span>' : why ? `<span class="tag bad">出場（${why}）</span>` : '<span class="tag ok">續抱</span>'}</td>
         <td><button class="ghost mini" data-sell="${i}">記錄賣出</button> <button class="ghost mini" data-del="${i}">刪除</button></td></tr>`;
     }).join("");
+    const big = pl.keeps.filter((r) => pl.total > 0 && pl.value(r) / pl.total >= 0.2);
+    const bigHtml = big.length ? `<p class="hint">⚠ ${big.map((r) => `${byCode[r.code] ? stockLink(byCode[r.code]) : esc(r.code)} 佔 ${fmt((pl.value(r) / pl.total) * 100, 0)}%`).join("、")}，已超過一檔份額（1/${N_MAX}）的兩倍。規則是續抱不調整，但這檔大跌時對總資產的影響也會變大；要不要先賣一部分，請自行決定。</p>` : "";
     const sellHtml = pl.sells.map((r) => `<li><b>賣出</b> ${stockLink(byCode[r.code])} 全部 ${sharesTxt(r.shares)}　<span class="tag bad">${exitWhy(byCode[r.code])}</span></li>`).join("");
     const buyHtml = pl.buys.map((b) => `<li><b>買進</b> ${stockLink(b.s)} <b>${sharesTxt(b.n)}</b>　約 ${money(b.n * b.s.close)} 元（以收盤 ${fmt(b.s.close)} 估算）
         <button class="ghost mini" data-buy="${b.s.code}" data-n="${b.n}">記錄買進</button></li>`).join("");
@@ -937,6 +939,7 @@
         <p>總資產 <b>${money(pl.total)}</b> 元，每檔分配 <b>${money(pl.slot)}</b> 元（1/${N_MAX}）。
           持股上限 <b>${pl.bear ? N_BEAR : N_MAX}</b> 檔${pl.bear ? "（0050 在 200 日均線下）" : ""}，續抱 ${pl.keeps.length} 檔、出場 ${pl.sells.length} 檔、可補 ${pl.room} 檔。</p>
         <ul class="todo">${sellHtml}${buyHtml}${sellHtml || buyHtml ? "" : "<li>這次不用買賣。</li>"}</ul>
+        ${bigHtml}
         ${pl.buys.length < pl.room ? `<p class="hint">可補 ${pl.room} 檔，但只列出 ${pl.buys.length} 檔：符合條件的股票或現金不夠，剩下的先放現金。</p>` : ""}
         ${pl.buys.some((b) => b.s.disp) ? '<p class="hint">標示「處置」的股票是分盤撮合，可能要先付全額款項。買不到或不想買，可以改買後面的候補。</p>' : ""}
         ${pl.buys.length && pl.backup.length ? `<p>開盤漲停買不到時，依序改買：${pl.backup.map(stockLink).join("、")}</p>` : ""}
@@ -1044,7 +1047,7 @@
       ${t.rule_changes && t.rule_changes.length ? `<p class="hint">選股規則或自訂族群在 ${t.rule_changes.join("、")} 有變更，變更前後的成績不能當成同一套規則。</p>` : ""}
       <p class="hint">這裡和回測不同：名單是當時記下的，不受之後改規則影響，所以最能反映策略真正的表現。
         不到半年的成績大多是運氣，建議累積半年到一年，再拿來判斷要不要繼續用。
-        每週最後一個交易日 16:30 之後、下一個交易日 9:00 之前要更新一次，當週才算數。成績已扣交易成本，策略和 0050 都以股利再投入計算。<br>
+        每週最後一個交易日 16:30 之後、下一個交易日 9:00 之前要更新一次，當週才算數。成績已扣交易成本，策略和 0050 都以股利再投入計算；買進時每檔投入 1/${t.port_n} 資金，之後放著不調整。<br>
         對照組的規則相同，只是族群改用官方產業分類。如果網頁推薦長期贏過對照組，才代表自訂的概念股族群真的有用。</p></div>
       ${t.holdings.length ? `<h4 class="bt-h">追蹤帳戶目前持股 <small class="muted">${t.asof} 收盤</small></h4>${holdTable(t.holdings)}` : ""}
       ${bkHtml}

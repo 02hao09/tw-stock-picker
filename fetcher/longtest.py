@@ -44,7 +44,7 @@ RUNS = {                # 名稱 -> (名單, 換股時機)
 def rule_id():
     """受檢驗規則的指紋；和 config/longtest.json 記的不同時，網頁會提示結果已過期。"""
     src = json.dumps([strategy.DEFAULTS, analyze.ACCOUNT, analyze.PORT_N, breakout.RULE, breakout.ACCOUNT], sort_keys=True)
-    src += inspect.getsource(strategy.recommend_cross_section) + inspect.getsource(analyze.hold_ok) + inspect.getsource(breakout.signals)
+    src += inspect.getsource(strategy.recommend_cross_section) + inspect.getsource(analyze.hold_ok) + inspect.getsource(analyze._sim_account) + inspect.getsource(breakout.signals)
     return hashlib.sha1(src.replace("\r\n", "\n").encode()).hexdigest()[:8]
 
 
@@ -178,7 +178,9 @@ def series(D, p, when, i0, i1, slip=0.0):
 
 
 def alpha_t(y, m, lag=10):
-    """扣掉跟著 0050 漲跌的部分後，剩餘報酬的 t 值（Newey-West）；絕對值大於 2 才算明顯。"""
+    """扣掉跟著 0050 漲跌的部分後，剩餘報酬的 t 值（Newey-West）。
+
+    只檢驗一套規則時大於 2 算明顯；這裡前後試過約 40 種規則，光靠運氣就可能超過 2，所以網頁用「計入滑價後 >= 3」判斷。"""
     X = np.column_stack([np.ones(len(y)), m])
     b, *_ = np.linalg.lstsq(X, y, rcond=None)
     Z = X * (y - X @ b)[:, None]
@@ -222,7 +224,8 @@ def evaluate(D):
         runs = {k: series(D, p, w, i0, i1) for k, (p, w) in RUNS.items()}
         out = {"from": day(i0 + 1), "to": day(i1), "etf": met(etf)}
         for k, (p, w) in RUNS.items():
-            out[k] = {**met(runs[k]), "t": alpha_t(runs[k], etf), "slip": met(series(D, p, w, i0, i1, SLIP)), "traded": round(D["traded"][(p, i0, i1)], 1)}
+            sl = series(D, p, w, i0, i1, SLIP)
+            out[k] = {**met(runs[k]), "t": alpha_t(runs[k], etf), "slip": {**met(sl), "t": alpha_t(sl, etf)}, "traded": round(D["traded"][(p, i0, i1)], 1)}
         out["shift"] = {p: [met(series(D, p, q, i0, i1))["total"] for q in range(5)] for p in ("rec", "bk")}
         out["outflow"] = outflow_stats(D, i0, i1)
         res["periods"][key] = out

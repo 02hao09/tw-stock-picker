@@ -10,11 +10,14 @@ _days = None
 
 
 def refresh():
-    """每次更新時重抓今年；明年的日曆 12 月才公布，抓得到就存。失敗時沿用快取。"""
+    """重抓今年的日曆（7 天內抓過就不用）；明年的 12 月才公布，抓得到就存。失敗時沿用快取。"""
     global _days
     cache = read_json(_PATH, {})
     today = date.today()
-    for y in [today.year] + ([today.year + 1] if today.month == 12 else []):
+    years = [today.year] + ([today.year + 1] if today.month == 12 else [])
+    if all(str(y) in cache for y in years) and (today - date.fromtimestamp(os.path.getmtime(_PATH))).days < 7:
+        return
+    for y in years:
         try:
             j = http_get(_URL.format(y=y), retries=2)
             if j.get("stat") != "ok" or j.get("queryYear") != y:
