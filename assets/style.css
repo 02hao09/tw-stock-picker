@@ -69,7 +69,8 @@ tr.click { cursor: pointer; }
 .lights td, .lights th { text-align: center; }
 .kv { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 4px 12px; font-size: 13.5px; }
 .kv span:nth-child(odd) { color: var(--muted); }
-.tf-switch { display: flex; gap: 6px; margin: 6px 0; align-items: center; }
+.tf-switch { display: flex; gap: 6px; margin: 6px 0; align-items: center; flex-wrap: wrap; white-space: nowrap; }
+.tf-switch .muted { flex: 1 1 280px; white-space: normal; }
 .tf-switch button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 12px; cursor: pointer; }
 .tf-switch button.on { border-color: var(--accent); color: var(--accent); }
 #chart { height: 540px; border: 1px solid var(--line); border-radius: 6px; position: relative; }

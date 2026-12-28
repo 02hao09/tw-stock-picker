@@ -16,6 +16,7 @@ import analyze  # noqa: E402
 import common  # noqa: E402
 import holidays  # noqa: E402
 import longtest  # noqa: E402
+import minute  # noqa: E402
 import strategy  # noqa: E402
 import track  # noqa: E402
 
@@ -88,6 +89,24 @@ class Account(unittest.TestCase):
         self.assertEqual(self.run_sim(O, O.copy(), fill="open")["cur"], [1])
 
 
+class Adjust(unittest.TestCase):
+    def panel(self, closes, days, table):
+        price = {d: {"1101": [c, c, c, c, 1000, 1]} for d, c in zip(days, closes) if c}
+        price.setdefault(days[2], {"9999": [1, 1, 1, 1, 1, 1]})   # 讓停牌那天仍是交易日
+        return analyze.build_price_panel(price, table)["c"]["1101"].tolist()
+
+    def test_dividend_on_closed_or_halted_day_moves_to_next_trade(self):
+        days = [date(2026, 7, d) for d in (6, 7, 8, 13)]
+        for ex_day in ("2026-07-10", "2026-07-13"):   # 7/10 颱風停市
+            self.assertEqual(self.panel([100, 100, 100, 95], days, {"div": {ex_day: {"1101": 0.95}}}), [95, 95, 95, 95])
+        self.assertEqual(self.panel([100, 100, None, 95], days, {"div": {"2026-07-08": {"1101": 0.95}}}), [95, 95, 95, 95])   # 該股當天停牌
+
+    def test_split_uses_official_reference_price(self):
+        days = [date(2026, 7, d) for d in (6, 7, 8, 13)]
+        self.assertEqual(self.panel([100, 100, 100, 26], days, {"corp": {"2026-07-13": {"1101": 0.25}}}), [25, 25, 25, 26])
+        self.assertEqual(self.panel([100, 100, 100, 112], days, {}), [100, 100, 100, 112])   # 冷門股的真實跳空不能被抹掉
+
+
 class Calendar(unittest.TestCase):
     def setUp(self):
         holidays._days = {"2026-12-25", "2027-01-01"}
@@ -126,6 +145,15 @@ class Misc(unittest.TestCase):
         self.assertEqual(analyze.hold_ok(np.array([11.0, 9.0, 11.0]), np.array([10.0, 10.0, np.nan])).tolist(), [True, False, False])
         js = text(os.path.join(ROOT, "assets", "app.js"))
         self.assertIn("const holdOk = (s) => isNum(s.close) && isNum(s.ma60) && s.close > s.ma60;", js)
+
+    def test_minute_parse(self):
+        t = 1798419600   # 2026-12-28 09:00 台灣時間
+        q = {"open": [10.0, None, 10.049999], "high": [11, None, 12], "low": [9, None, 10], "close": [10, None, 11], "volume": [5000, None, None]}
+        got = minute.parse({"chart": {"result": [{"timestamp": [t, t + 60, t + 127], "indicators": {"quote": [q]}}]}})
+        self.assertEqual(got, [[t + 28800, 10.0, 11, 9, 10, 5.0], [t + 28920, 10.05, 12, 10, 11, 0.0]])
+        got = minute.parse({"chart": {"result": [{"timestamp": [t, t + 60, t + 127], "indicators": {"quote": [q]}}]}}, 5)
+        self.assertEqual(got, [[t + 28800, 10.0, 12, 9, 11, 5.0]])   # 同一根 5 分 K 內的報價要合併
+        self.assertIn(f"127.0.0.1:{minute.PORT}/min", text(os.path.join(ROOT, "assets", "app.js")))
 
     def test_defaults_match_page(self):
         js = text(os.path.join(ROOT, "assets", "app.js"))

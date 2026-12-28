@@ -12,6 +12,7 @@ VENV = os.path.join(ROOT, ".venv")
 VENV_PY = os.path.join(VENV, "Scripts", "python.exe") if os.name == "nt" else os.path.join(VENV, "bin", "python")
 REQ = os.path.join(ROOT, "requirements.txt")
 MAIN = os.path.join(ROOT, "fetcher", "main.py")
+MINUTE = os.path.join(ROOT, "fetcher", "minute.py")
 
 
 def deps_ok():
@@ -19,6 +20,17 @@ def deps_ok():
         return False
     return subprocess.call([VENV_PY, "-c", "import requests, pandas, numpy"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+
+
+def start_minute():
+    """在背景啟動分 K 小服務（已經在執行的話它會自己結束）。"""
+    exe = os.path.join(VENV, "Scripts", "pythonw.exe") if os.name == "nt" else VENV_PY
+    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen([exe, MINUTE], cwd=ROOT, creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        print(f"⚠ 分 K 服務沒有啟動（{e}），其他功能不受影響")
 
 
 def main():
@@ -45,6 +57,7 @@ def main():
     if code != 0:
         print("\n更新失敗，請查看上方訊息。")
     else:
+        start_minute()
         print("\n更新完成，開啟 index.html …")
     return code
 

@@ -34,33 +34,46 @@ def build_price_panel(price_by_date, exdiv=None):
         P[k] = P[k].where(~no_trade, P["c"]).where(P["c"].notna())
     P["v"] = P["v"].fillna(0).where(P["c"].notna())
     P["a"] = P["a"].fillna(0).where(P["c"].notna())
-    return adjust_corporate_actions(P, exdiv)
+    return adjust_corporate_actions(P, exdiv, ~no_trade)
 
 
-LIMIT_GAP = 0.11   # 台股漲跌幅限制 ±10%，開盤跳空超過 11% 視為分割/減資/面額變更等公司行動
+BIG_GAP = 0.3   # 開盤跳空超過 ±30%、官方公告又查不到時，視為漏掉的分割或減資（一般股票單日漲跌停 ±10%）
 
 
-def adjust_corporate_actions(P, exdiv=None):
+def adjust_corporate_actions(P, exdiv=None, traded=None):
     """把除權息、股票分割、減資等造成的價格斷層往前還原，避免回測與日出日落出現假訊號。
 
-    除權息：用交易所公布的參考價比例（exdiv.load()），還原後的報酬等於股利再投入。
-    分割、減資等：開盤價相對前收盤跳空超過 ±11%（超出漲跌停），且已上市滿 5 個交易日（新上市前 5 日無漲跌幅限制）。
+    除權息、減資、面額變更：用交易所公布的參考價比例（exdiv.load()），還原後的報酬等於股利再投入。
+    基準日遇到颱風停市或該股暫停交易時，價格在下一個實際交易日才反映，所以還原也放在那一天。
+    官方清單沒有的：開盤價相對前收盤跳空超過 ±30%，且已上市滿 5 個交易日（新上市前 5 日無漲跌幅限制）時，
     以「當日開盤 ÷ 前日收盤」作為調整比例，套用到之前所有 K 棒（成交量反向調整）。
     P["div"] 是只含除權息的還原係數，還原價 ÷ div ＝ 當時實際看到的價格（分割除外）。
     """
     c, o = P["c"], P["o"]
     gap = o / c.shift(1)
     listed_days = c.notna().cumsum()
-    event = ((gap - 1).abs() > LIMIT_GAP) & (listed_days > 5)
-    div = pd.DataFrame(1.0, index=c.index, columns=c.columns)
-    for d, m in (exdiv or {}).items():
-        d = pd.Timestamp(d)
-        if d in div.index:
-            cs = [x for x in m if x in div.columns]
-            div.loc[d, cs] = [m[x] for x in cs]
-    div = div.where(c.shift(1).notna(), 1.0)
-    event &= div == 1   # 有交易所公布的除權息就以它為準
-    split = gap.where(event, 1.0).fillna(1.0)
+    event = ((gap - 1).abs() > BIG_GAP) & (listed_days > 5)
+    has_prev = c.shift(1).notna()
+    traded = (P["v"] > 0) if traded is None else traded
+
+    def place(table):
+        out, col, t = np.ones(c.shape), {x: j for j, x in enumerate(c.columns)}, traded.values
+        for d, m in (table or {}).items():
+            d = pd.Timestamp(d)
+            if d < c.index[0]:
+                continue
+            i = int(c.index.searchsorted(d))
+            for code, ratio in m.items():
+                j = col.get(code)
+                nxt = np.nonzero(t[i:, j])[0] if j is not None else ()
+                if len(nxt):   # 還沒恢復交易的先不調整
+                    out[i + nxt[0], j] *= ratio
+        return pd.DataFrame(out, index=c.index, columns=c.columns).where(has_prev, 1.0)
+
+    exdiv = exdiv or {}
+    div, corp = place(exdiv.get("div")), place(exdiv.get("corp"))
+    event &= (div == 1) & (corp == 1)   # 有交易所公布的資料就以它為準
+    split = gap.where(event, 1.0).fillna(1.0) * corp
     back = lambda r: r.iloc[::-1].cumprod().iloc[::-1].shift(-1).fillna(1.0)
     P["div"] = back(div)
     P["raw"] = c   # 未還原的收盤價：法人買賣超是原始股數，換算金額要用當時的價格
@@ -68,8 +81,9 @@ def adjust_corporate_actions(P, exdiv=None):
     factor = back(split) * P["div"]
     for k in ("o", "h", "l", "c"):
         P[k] = P[k] * factor
-    P["v"] = P["v"] / back(split.where((div - 1).abs() <= LIMIT_GAP, div))   # 大比例配股也要調整成交量
-    P["adj_events"] = int(event.values.sum())
+    P["v"] = P["v"] / back(split.where((div - 1).abs() <= 0.11, div))   # 大比例配股也要調整成交量
+    P["adj_events"] = int(event.values.sum() + (corp != 1).values.sum())
+    P["guess"] = [(c.index[i].strftime("%Y-%m-%d"), c.columns[j]) for i, j in zip(*np.nonzero(event.values))]   # 官方沒有、靠跳空推估的
     P["div_events"] = int((div != 1).values.sum())
     return P
 
@@ -693,24 +707,12 @@ def market_status(P):
     if len(ytd0):
         b = ytd0[-1]
         ytd = {"etf": _r((s.iloc[-1] / s.loc[b] - 1) * 100, 1), "lev": _r((lev.iloc[-1] / lev.loc[b] - 1) * 100, 1)}
-    # 近 2 年：0050 vs 模擬正2 vs 加 200MA 濾網的正2
-    n2 = min(len(s) - 200, 500)
-    seg = dr.iloc[-n2:]
-    filt = above.astype(float).shift(1).reindex(seg.index).fillna(0) > 0
-    lev_f = (1 + (2 * seg - 0.01 / 252) * filt).cumprod()
-    lev2 = (1 + 2 * seg - 0.01 / 252).cumprod()
-    etf2 = (1 + seg).cumprod()
-    mdd = lambda x: _r((x / x.cummax() - 1).min() * 100, 1)
     return {
         "code": "0050", "date": s.index[-1].strftime("%Y-%m-%d"), "close": _r(s.iloc[-1]), "ma200": _r(ma200.iloc[-1]),
         "dist": _r((s.iloc[-1] / ma200.iloc[-1] - 1) * 100), "above": bool(above.iloc[-1]),
         "since": last_flip.strftime("%Y-%m-%d"), "since_days": int(len(above.loc[last_flip:])),
         "ma200_up": bool(ma200.iloc[-1] > ma200.iloc[-21]),
         "tf": tf, "ret20": {"etf": ret(s, 20), "lev": ret(lev, 20)}, "ytd": ytd,
-        "study": {"from": seg.index[0].strftime("%Y-%m-%d"), "to": seg.index[-1].strftime("%Y-%m-%d"),
-                  "etf": {"total": _r((etf2.iloc[-1] - 1) * 100, 1), "mdd": mdd(etf2)},
-                  "lev": {"total": _r((lev2.iloc[-1] - 1) * 100, 1), "mdd": mdd(lev2)},
-                  "lev_f": {"total": _r((lev_f.iloc[-1] - 1) * 100, 1), "mdd": mdd(lev_f)}},
     }
 
 

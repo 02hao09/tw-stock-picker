@@ -50,12 +50,15 @@ def main():
         log("✖ 價格資料不足 60 個交易日，請再執行一次 update.bat 補抓")
         sys.exit(1)
     ex = exdiv.load()
-    if not ex:
+    if not ex["div"]:
         log("⚠ 沒有除權息資料，K 線不會還原權息；請執行一次 update.bat（不加 --skip-fetch）")
     P = analyze.build_price_panel(price, ex)
     C = analyze.build_chip_panel(chip, P["c"].index, list(P["c"].columns))
     last_date = P["c"].index[-1].date()
     log(f"還原除權息 {P['div_events']} 次、股票分割／減資等價格斷層 {P['adj_events']} 次")
+    guess = [x for x in P["guess"] if x[0] >= P["c"].index[-20].strftime("%Y-%m-%d")]
+    if guess:
+        log(f"⚠ 最近一個月有股票價格大幅跳空但查不到官方公告，用開盤價推估還原：{guess}")
     log(f"價格資料 {len(P['c'])} 個交易日（{P['c'].index[0].date()} ~ {last_date}），法人資料 {len(C['all'])} 日")
 
     fund_cache = os.path.join(RAW_DIR, "fundamentals.json")
@@ -85,6 +88,7 @@ def main():
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["longtest"] = longtest.load()   # 事先算好的 2019 年至今檢驗結果，這裡只讀取
     result["market"] = analyze.market_status(P)
+    result["markettest"] = read_json(os.path.join(CONFIG_DIR, "markettest.json"))   # 同上，由 markettest.py 產生
     result["track"] = track.run(result, P, C)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
     write_js(os.path.join(OUT_DIR, "data.js"), "DATA", result)

@@ -84,6 +84,10 @@ def fetch():
             p = os.path.join(HIST, "exdiv", f"{m}_{y}.json")
             if not os.path.exists(p):
                 write_json(p, {"days": exdiv.parse(m, http_get(url.format(y=y), timeout=90))})
+        for m, url in exdiv.CORP.items():
+            p = os.path.join(HIST, "exdiv", f"{m}_{y}.json")
+            if not os.path.exists(p):
+                write_json(p, {"days": exdiv.parse_corp(http_get(url.format(y=y), timeout=90))})
     for y, mo in [(2018, x) for x in (10, 11, 12)] + [(y, x) for y in range(2019, 2024) for x in range(1, 13)]:
         p = os.path.join(HIST, "revenue", f"{y}{mo:02d}.json")
         if not os.path.exists(p):
@@ -128,11 +132,7 @@ def prepare():
     diff = sorted(set(price) ^ set(chip))
     if diff:
         log(f"⚠ 行情與法人日期不一致：{diff[:5]}")
-    ex = exdiv.load()
-    for fn in os.listdir(os.path.join(HIST, "exdiv")):
-        for d, m in read_json(os.path.join(HIST, "exdiv", fn))["days"].items():
-            ex.setdefault(d, {}).update(m)
-    P = analyze.build_price_panel(price, ex)
+    P = analyze.build_price_panel(price, exdiv.load(os.path.join(HIST, "exdiv")))
     C = analyze.build_chip_panel(chip, P["c"].index, list(P["c"].columns))
     rev = revenue_dir()
 

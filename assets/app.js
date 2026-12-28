@@ -299,11 +299,11 @@
     renderBacktest();
   }
 
+  const ym = (d) => d.slice(0, 7).replace("-", "/");
   // ---------------- 長期檢驗（config/longtest.json，由 fetcher/longtest.py 事先算好） ----------------
   const LT = D.longtest || null;
   const LT_PER = ["new", "seen", "all"], LT_NAME = { new: "前 5 年", seen: "2024/3 之後", all: "全部" };
   const ltLine = [["etf", "#3987e5", "0050"], ["base_split", "#199e70", "網頁推薦規則"], ["bk_day", "#c98500", "領漲股突破"]];
-  const ym = (d) => d.slice(0, 7).replace("-", "/");
   function longHtml() {
     if (!LT) return '<h3>長期檢驗</h3><p class="hint">找不到 config/longtest.json。</p>';
     const P = LT.periods, A = P.all, yrs = fmt((new Date(A.to) - new Date(A.from)) / 31557600000, 1), slip = `${fmt(LT.slip, 1)}%`;
@@ -450,7 +450,16 @@
     const mk = D.market;
     const el = $("#market");
     if (!mk) { el.remove(); return; }
-    const st = mk.study;
+    const mt = D.markettest, R = mt && mt.rows;
+    const mtRow = (k, lbl) => `<tr><td class="l">${lbl}</td><td>${pct(R[k].all.cagr, 1)}</td><td>${pct(R[k].all.mdd, 0)}</td><td>${R[k].trades || "–"}</td>${mt.periods.map((p) => `<td>${pct(R[k][p.key].cagr, 1)}</td>`).join("")}</tr>`;
+    const yrs = mt ? Math.round((new Date(mt.to) - new Date(mt.from)) / 31557600000) : 0;
+    const longTest = mt ? `<details class="bt-old"><summary>${yrs} 年長期檢驗：跌破 200 日線就空手，真的有用嗎？</summary>
+      <div class="table-wrap"><table><thead><tr><th class="nosort l">做法</th><th class="nosort">年化報酬</th><th class="nosort">最大回撤</th><th class="nosort">買賣次數</th>${mt.periods.map((p) => `<th class="nosort">${p.name}<br><span class="muted">${ym(p.from)}～${ym(p.to)}</span></th>`).join("")}</tr></thead>
+        <tbody>${mtRow("hold", "一直持有")}${mtRow("day", "跌破 200 日線空手，每天檢查")}${mtRow("month", "跌破 200 日線空手，每月檢查一次")}${mtRow("lev", "正2 一直持有")}${mtRow("lev_day", "正2，跌破 200 日線空手，每天檢查")}</tbody></table></div>
+      <p class="hint"><b>怎麼看</b>：空手規則的作用是少跌，不是多賺。兩次大崩盤時幫助很大，但長期多頭時會因為反覆進出而少賺很多。
+        能承受資產腰斬、又不會中途賣掉的人，一直持有就好；怕撐不住的人，每月檢查一次就夠，不必每天進出。<b>正2 一直持有曾經跌掉九成。</b><br>
+        用證交所大盤指數計算（${ym(mt.from)}～${ym(mt.to)}；2003 年起含息，之前不含），不是 0050 的實際價格。收盤判斷、隔天收盤買賣，已扣 ETF 交易成本，空手期間不計利息。
+        每月檢查是不同檢查日的平均。正2 的費用依 00631L 的實際表現估算。各期間欄位是年化報酬。</p></details>` : "";
     el.innerHTML = `<h3>🧭 大盤趨勢（核心部位進出參考） <small>以 0050 判斷；資料日 ${mk.date}</small></h3>
       <div class="mk-grid">
         <div class="mk-main ${mk.above ? "bull" : "bear"}">
@@ -464,16 +473,15 @@
           ${mk.ytd && isNum(mk.ytd.etf) ? `<div>今年以來：0050 ${pct(mk.ytd.etf, 1)}　模擬正2 ${pct(mk.ytd.lev, 1)}</div>` : ""}
         </div>
         <div class="muted">
-          <div>近 2 年回測（${st.from} ~ ${st.to}）</div>
-          <div>0050 ${pct(st.etf.total, 0)}（回撤 ${pct(st.etf.mdd, 0)}）</div>
-          <div>正2 ${pct(st.lev.total, 0)}（回撤 ${pct(st.lev.mdd, 0)}）</div>
-          <div>正2＋破 200 日線空手 ${pct(st.lev_f.total, 0)}（回撤 ${pct(st.lev_f.mdd, 0)}）</div>
+          ${mt ? `<div>跌破 200 日線就空手（${yrs} 年檢驗）</div>
+          <div>最大回撤 ${pct(R.hold.all.mdd, 0)} → ${pct(R.day.all.mdd, 0)}</div>
+          <div>年化報酬 ${pct(R.hold.all.cagr, 1)} → ${pct(R.day.all.cagr, 1)}</div>` : ""}
         </div>
       </div>
       <p class="hint">${mk.above
         ? "0050 站上 200 日均線：長期趨勢偏多，核心部位（0050／正2）可續抱。"
         : "0050 跌破 200 日均線：長期趨勢轉弱。若採「正2＋200 日線濾網」，規則是出場改持現金，等重新站上再進場；個股推薦也應降低部位。"}
-        正2 為依 0050 每日漲跌 ×2、扣年費 1% 模擬，與實際 00631L 有追蹤誤差；槓桿 ETF 在盤整與空頭會加速耗損，請自行評估能否承受資產腰斬。</p>`;
+        正2 為依 0050 每日漲跌 ×2、扣年費 1% 模擬，與實際 00631L 有追蹤誤差；槓桿 ETF 在盤整與空頭會加速耗損，請自行評估能否承受資產腰斬。</p>${longTest}`;
   }
 
   // ---------------- 篩選頁 ----------------
@@ -600,6 +608,60 @@
     });
   }
 
+  // 分 K：向本機小服務（fetcher/minute.py）要資料
+  const MIN_URL = "http://127.0.0.1:18917/min";
+  let minTimer = null, viewSeq = 0;   // viewSeq：換股票、換週期、關視窗後，舊的回應就不再畫
+  const minStop = () => { clearInterval(minTimer); minTimer = null; viewSeq++; };
+  const minTime = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
+  const MIN_SPAN = { 1: "5 個交易日", 5: "1 個月", 15: "60 個交易日", 30: "60 個交易日", 60: "半年" };
+  const isMin = (tf) => tf in MIN_SPAN;
+  // 逐日對齊官方日 K：①還原權息 ②Yahoo 會漏掉過去日子 13:30 的收盤撮合，用官方收盤價補上
+  function alignDaily(rows, daily, iv) {
+    const official = Object.fromEntries(daily.map((r) => [r[0], r])), days = {}, out = [];
+    rows.forEach((r) => { const d = minTime(r[0]).slice(0, 10); (days[d] = days[d] || []).push(r.slice()); });
+    for (const ds in days) {
+      const b = days[ds], o = official[ds], end = Date.parse(`${ds}T13:30:00Z`) / 1000, slot = iv === 1 ? end : end - (iv === 60 ? 30 : iv) * 60;
+      // 13:30 那筆併進當天最後一根（1 分 K 維持獨立一根）
+      let z = b[b.length - 1];
+      if (iv > 1 && b.length > 1 && z[0] >= end) {
+        b.pop();
+        const y = b[b.length - 1];
+        if (y[0] < slot) { z[0] = slot; b.push(z); } else { y[2] = Math.max(y[2], z[2]); y[3] = Math.min(y[3], z[3]); y[4] = z[4]; y[5] += z[5]; }
+      }
+      if (o) {
+        // 開、高、低三個比例取中間值，其中一個有誤也不受影響
+        const q = [o[1] / b[0][1], o[2] / Math.max(...b.map((r) => r[2])), o[3] / Math.min(...b.map((r) => r[3]))].sort((x, y) => x - y)[1];
+        if (Math.abs(q - 1) > 1e-4) b.forEach((r) => { for (let i = 1; i < 5; i++) r[i] = Math.round(r[i] * q * 100) / 100; });
+        z = b[b.length - 1];
+        if (z[0] < slot) b.push([slot, o[4], o[4], o[4], o[4], 0]);
+        else { z[4] = o[4]; z[2] = Math.max(z[2], o[4]); z[3] = Math.min(z[3], o[4]); }
+      }
+      out.push(...b);
+    }
+    return out;
+  }
+  window.__alignDaily = alignDaily;   // 測試用
+  const inSession = () => {
+    const t = new Date(Date.now() + 288e5), min = t.getUTCHours() * 60 + t.getUTCMinutes();
+    return t.getUTCDay() % 6 > 0 && min >= 540 && min <= 835;   // 平日 09:00～13:55
+  };
+  function openMinute(s, daily, tf) {
+    const seq = viewSeq, iv = +tf;
+    const msg = (t) => { if (chart) { chart.remove(); chart = null; } $("#chart").innerHTML = `<div class="empty">${t}</div>`; };
+    const load = async (first) => {
+      const res = await fetch(`${MIN_URL}?code=${s.code}&m=${s.market === "上櫃" ? "TWO" : "TW"}&iv=${iv}`).catch(() => null);
+      const js = res && res.ok ? await res.json().catch(() => null) : null;
+      if (seq !== viewSeq) return;
+      if (js && js.rows.length) return drawChart(alignDaily(js.rows, daily, iv), tf, chart && !first);
+      if (!first && chart) return;   // 自動更新失敗就保留原圖，下一分鐘再試
+      msg(!res ? `分 K 的背景服務沒有執行。請先執行 <b>open.bat</b>，再按一次「${iv}分」。`
+        : js ? `最近 ${MIN_SPAN[iv]}沒有 ${iv} 分 K 資料。` : `暫時抓不到 ${iv} 分 K，請稍後再按一次「${iv}分」。`);
+    };
+    msg(`載入 ${iv} 分 K…`);
+    load(true);
+    minTimer = setInterval(() => { if (inSession() && !document.hidden) load(false); }, 60000);
+  }
+
   function lightsTable(s) {
     const row = (k, label) => {
       const t = T(s, k);
@@ -639,8 +701,8 @@
       <div>${s.groups.map((g) => `<span class="tag ${g.startsWith("概念") ? "hot" : ""}">${esc(gname(g))}</span>`).join("")}</div>
       <div class="panel" style="margin-top:10px">${lightsTable(s)}
         <p class="hint">${maTxt("月線(20MA)", s.ma20, s.ma20_up, s.close)}　${maTxt("季線(60MA)", s.ma60, s.ma60_up, s.close)}　* 週/月 K 尚未收完為暫定狀態</p></div>
-      <div class="tf-switch">K 線：<button data-tf="d" class="on">日</button><button data-tf="w">週</button><button data-tf="m">月</button>
-        <span class="muted" style="margin-left:8px">價格已還原權息　▲日出（空翻多） ▼日落（多翻空）　虛線為布林通道　下方依序為成交量、KD(9,3,3)　游標移到 K 棒上可看數值</span></div>
+      <div class="tf-switch">K 線：${Object.keys(MIN_SPAN).map((k) => `<button data-tf="${k}">${k}分</button>`).join("")}<button data-tf="d" class="on">日</button><button data-tf="w">週</button><button data-tf="m">月</button>
+        <span class="muted" id="tf-hint" style="margin-left:8px"></span></div>
       <div id="chart"></div>
       <div class="d-grid" style="margin-top:12px">
         <div class="panel"><h3>📊 基本面</h3>${kv([
@@ -663,13 +725,24 @@
       $("#star").textContent = watch.includes(code) ? "★ 已加入自選" : "☆ 加入自選";
       renderWatch();
     });
+    minStop();
+    const seq = viewSeq;
+    const hint = (tf) => {
+      $("#tf-hint").textContent = (isMin(tf)
+        ? `最近 ${MIN_SPAN[tf]}，價格已還原權息　盤中報價可能延遲，每分鐘自動更新　開盤與收盤撮合的量可能沒算到　雜訊多，不標日出日落`
+        : "價格已還原權息　▲日出（空翻多） ▼日落（多翻空）") + "　虛線為布林通道　下方依序為成交量、KD(9,3,3)　游標移到 K 棒上可看數值";
+    };
+    hint("d");
     loadKline(code).then((rows) => {
+      if (seq !== viewSeq) return;
       drawChart(rows, "d");
       $$(".tf-switch button").forEach((b) => b.addEventListener("click", () => {
         $$(".tf-switch button").forEach((x) => x.classList.toggle("on", x === b));
-        drawChart(rows, b.dataset.tf);
+        minStop();
+        hint(b.dataset.tf);
+        if (isMin(b.dataset.tf)) openMinute(s, rows, b.dataset.tf); else drawChart(rows, b.dataset.tf);
       }));
-    }).catch(() => ($("#chart").innerHTML = '<div class="empty">找不到 K 線資料，請重新執行 update.bat</div>'));
+    }).catch(() => seq === viewSeq && ($("#chart").innerHTML = '<div class="empty">找不到 K 線資料，請重新執行 update.bat</div>'));
   }
 
   // ---------------- K 線（日出日落規則同 fetcher/indicators.py） ----------------
@@ -682,7 +755,7 @@
     return y * 100 + 1 + Math.round(((d - w1) / 86400000 - 3 + ((w1.getUTCDay() + 6) % 7)) / 7);
   }
   function aggregate(rows, tf) {
-    if (tf === "d") return rows.map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], v: r[5] }));
+    if (tf === "d" || isMin(tf)) return rows.map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], v: r[5] }));
     const key = tf === "w" ? (r) => isoWeekKey(r[0]) : (r) => r[0].slice(0, 7);
     const out = [];
     let cur = null, k0 = null;
@@ -699,8 +772,10 @@
     if (cur) out.push(cur);
     return out;
   }
-  function drawChart(rows, tf) {
+  function drawChart(rows, tf, keep) {
     const bars = aggregate(rows, tf);
+    // 自動更新時，往回看舊資料的人不要被拉回最右邊
+    const range = keep && chart && chart.timeScale().scrollPosition() < 0 ? chart.timeScale().getVisibleRange() : null;
     const el = $("#chart");
     if (chart) { chart.remove(); chart = null; }
     el.innerHTML = "";
@@ -713,6 +788,7 @@
     const candle = chart.addCandlestickSeries({
       upColor: "#ff4d4f", downColor: "#22c55e", borderUpColor: "#ff4d4f", borderDownColor: "#22c55e", wickUpColor: "#ff4d4f", wickDownColor: "#22c55e",
     });
+    if (isMin(tf)) chart.timeScale().applyOptions({ timeVisible: true, secondsVisible: false });
     candle.setData(bars.map(({ v, ...b }) => b));
     candle.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.4 } });
     // 成交量（中段，左側刻度顯示張數）
@@ -732,7 +808,7 @@
     // 日出日落翻轉點
     const markers = [];
     let state = 0;
-    for (let i = 1; i < bars.length; i++) {
+    for (let i = 1; i < bars.length && !isMin(tf); i++) {
       const sig = bars[i].close > bars[i - 1].high ? 1 : bars[i].close < bars[i - 1].low ? -1 : 0;
       if (sig && sig !== state) {
         markers.push(sig === 1
@@ -772,15 +848,16 @@
       const b = bars[i], prev = bars[i - 1];
       const ch = prev ? (b.close / prev.close - 1) * 100 : null;
       const cls = b.close >= b.open ? "up" : "down";
-      lg.innerHTML = `<span class="muted">${typeof b.time === "string" ? b.time : ""}</span>
+      lg.innerHTML = `<span class="muted">${typeof b.time === "string" ? b.time : minTime(b.time)}</span>
         開 <b class="${cls}">${fmt(b.open)}</b> 高 <b class="${cls}">${fmt(b.high)}</b> 低 <b class="${cls}">${fmt(b.low)}</b> 收 <b class="${cls}">${fmt(b.close)}</b>
         ${pct(ch)}　量 <b>${fmt(b.v, 0)}</b> 張
         ${kdK[i] != null ? `　<span class="k">K ${fmt(kdK[i], 1)}</span> <span class="d">D ${fmt(kdD[i], 1)}</span>` : ""}`;
     };
     show(null);
     chart.subscribeCrosshairMove((p) => show(p && p.point && p.logical != null ? Math.round(p.logical) : null));
-    const nShow = tf === "d" ? 120 : tf === "w" ? 80 : 36;
-    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - nShow), to: bars.length + 2 });
+    const nShow = { 1: 270, 5: 162, 15: 144, 30: 135, 60: 125, d: 120, w: 80, m: 36 }[tf];
+    if (range) chart.timeScale().setVisibleRange(range);
+    else chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - nShow), to: bars.length + 2 });
   }
 
   // ---------------- 我的持股（只存在這台電腦的瀏覽器） ----------------
@@ -1001,8 +1078,8 @@
     <h4>📉 資金流出</h4>
     <p>族群帶動推薦的反向版：找出法人賣超且下跌的族群，再列出其中週級別轉空、跌破季線的個股。用來避開弱勢股和檢查持股；歷史資料看不出放空能穩定獲利。</p>
     <h4>🧭 大盤趨勢</h4>
-    <p>以 0050 是否站上 200 日均線判斷長期趨勢。近 2 年資料中，0050 買進持有勝過大多數選股策略；
-      若想放大報酬可考慮正2，搭配「跌破 200 日線改持現金」降低回撤。這是核心部位的參考，個股推薦適合作為小比例的衛星部位。</p>
+    <p>以 0050 是否站上 200 日均線判斷長期趨勢。用 1999 年至今的大盤檢驗，「跌破就空手」能把最大回撤減少一半左右，但不會多賺，長期多頭時還會少賺很多。
+      詳細數字在大盤趨勢區塊的「長期檢驗」。這是核心部位的參考，個股推薦適合作為小比例的衛星部位。</p>
     <h4>💼 我的持股</h4>
     <p>填入可用現金和持股，會依同一套規則算出每週要賣哪些、買哪些、各買幾股。資料只存在這台電腦的瀏覽器，清除瀏覽資料會一併刪除，請偶爾按「匯出備份」。</p>
     <h4>📒 實盤追蹤</h4>
@@ -1069,7 +1146,7 @@
     const a = e.target.closest(".open, tr.click[data-code]");
     if (a && a.dataset.code) { e.preventDefault(); openDetail(a.dataset.code); }
   });
-  const closeModal = () => { $("#modal").classList.add("hidden"); if (chart) { chart.remove(); chart = null; } };
+  const closeModal = () => { $("#modal").classList.add("hidden"); minStop(); if (chart) { chart.remove(); chart = null; } };
   $("#modal-close").addEventListener("click", closeModal);
   $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
