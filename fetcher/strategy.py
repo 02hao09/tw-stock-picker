@@ -10,6 +10,10 @@
   - 營收年增 > 0（排除地雷）在兩段都有幫助 → 回測也套用（用當時已公布的月營收）
   - 投信 3 日買超金額 > 0 在兩段都明顯提高勝率 → 分數 +30，等同優先排序
   - KD、RSI>60、接近 52 週新高只在其中一段有效，不納入
+2026-12-29 新增「最新月營收 >= 近 12 個月最高的 80%」（rev_hi）：
+  - 用 2019/4 起的資料試了一百多種改法，只有這一條在五段期間、五種換股日都比原規則好，門檻 60～100% 都有改善；
+    沒被推薦的股票也有同樣現象。門檻選寬鬆的 80%，不選分數最高的 95%（可選的股票太少）
+  - 本益比、淨值比、殖利率、融資融券、低波動、接近 52 週新高、限制每族群檔數，加上去都沒有穩定幫助，不納入
 """
 import numpy as np
 
@@ -22,6 +26,7 @@ DEFAULTS = {
     "req_inst": True,      # 必要：法人 3 日合計買超
     "req_month": True,     # 必要：月級別多方
     "req_ma60": True,      # 必要：收盤站上季線（60MA）
+    "rev_hi": 80,          # 必要：最新月營收至少是近 12 個月最高的幾 %（0 = 不限）
     "rsi_lo": 0, "rsi_hi": 100,  # RSI(日) 範圍，預設不限制
     "top_n": 20,
 }
@@ -118,6 +123,8 @@ def recommend_cross_section(x, M, p):
     ok &= (np.nan_to_num(rsi, nan=50) >= p["rsi_lo"]) & (np.nan_to_num(rsi, nan=50) <= p["rsi_hi"])
     if "rev_yoy" in x:   # 只有即時推薦有基本面資料
         ok &= np.nan_to_num(x["rev_yoy"], nan=-1) > 0
+    if "rev_hi" in x and p["rev_hi"] > 0:
+        ok &= np.nan_to_num(x["rev_hi"], nan=-1) >= p["rev_hi"]
     if "eps" in x:
         ok &= np.nan_to_num(x["eps"], nan=-1) > 0
 

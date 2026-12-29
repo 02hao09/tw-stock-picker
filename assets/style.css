@@ -116,3 +116,5 @@ td.wrap { white-space: normal; min-width: 320px; }
 .bt-old { margin-top: 14px; }
 .bt-old summary { cursor: pointer; padding: 6px 0; font-weight: 700; }
 #notice { padding: 0 20px; }
+.ev input, .sellbox input { width: 96px; }
+.sellbox { white-space: nowrap; }

@@ -6,6 +6,7 @@ from datetime import date
 from common import HISTORY_YEARS, RAW_DIR, http_get, log, num, read_json, write_json
 
 REV_DIR = os.path.join(RAW_DIR, "revenue")
+HI_MONTHS, HI_MIN = 12, 6   # 營收新高：看近 12 個月，至少要有 6 個月資料（剛上市的不算）
 
 
 # ---------------- 本益比 / 殖利率 / 淨值比 ----------------
@@ -66,9 +67,17 @@ def _fetch_revenue_month(y, m):
     return out or None
 
 
+def rev_hi(revs):
+    """最新月營收是近 12 個月最高的幾 %。revs：由舊到新的月營收，最後一個是最新月份，沒有資料的月份放 None。"""
+    w = [x for x in revs[-HI_MONTHS:] if x is not None]
+    if not revs or revs[-1] is None or len(w) < HI_MIN or max(w) <= 0:
+        return None
+    return round(revs[-1] / max(w) * 100, 1)
+
+
 def fetch_revenue():
-    # 抓 3 年（供回測用當時的營收年增）；連續年增月數只看最近 14 個月
-    months = _months_back(HISTORY_YEARS * 12 + 2)
+    # 抓 3 年供回測使用，再往前多抓一年才算得出回測初期的「近 12 個月最高」；連續年增月數只看最近 14 個月
+    months = _months_back(HISTORY_YEARS * 12 + 14)
     history = {}  # (y,m) -> data
     for i, (y, m) in enumerate(months):
         path = os.path.join(REV_DIR, f"{y}{m:02d}.json")
@@ -105,7 +114,10 @@ def fetch_revenue():
                 streak += 1
             else:
                 break
+        y, m = latest
+        window = [((y * 12 + m - 1 - i) // 12, (y * 12 + m - 1 - i) % 12 + 1) for i in range(HI_MONTHS - 1, -1, -1)]
         out[code] = {
+            "rev_hi": rev_hi([(history.get(k, {}).get(code) or {}).get("rev") for k in window]),
             "rev_month": f"{latest[0]}/{latest[1]:02d}",
             "rev_yoy": cur["yoy"],
             "rev_mom": cur["mom"],

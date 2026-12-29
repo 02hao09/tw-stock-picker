@@ -55,6 +55,26 @@ def week_last(last):
     return fri
 
 
+BIWEEK = date(2026, 12, 28)   # 每兩週換股：這一週是換股週，之後每隔一週一次。改了會讓實盤追蹤的成績跟著變，不要改
+
+
+def biweek_on(d):
+    """d 所在那週是不是「每兩週換股」的換股週。"""
+    d = date(d.year, d.month, d.day)
+    return ((d - timedelta(days=d.weekday()) - BIWEEK).days // 7) % 2 == 0
+
+
+def biweek_next(last, now=None):
+    """last（最後一筆資料日）之後，下一個「每兩週換股」的決定日；整週休市就再順延兩週。"""
+    if biweek_on(last) and not week_done(last, now):
+        return week_last(last)
+    d = date(last.year, last.month, last.day)
+    d += timedelta(days=(14 if biweek_on(d) else 7) - d.weekday())
+    while closed(week_last(d)):
+        d += timedelta(days=14)
+    return week_last(d)
+
+
 def next_sessions(last, n=10):
     """last 之後的 n 個交易日（依日曆），網頁用來判斷資料是不是過期。"""
     d, out = date(last.year, last.month, last.day), []

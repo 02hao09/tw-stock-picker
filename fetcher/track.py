@@ -21,7 +21,7 @@ import analyze
 import breakout
 import indicators as ind
 from common import CONFIG_DIR, RAW_DIR, ROOT, ensure_dir, log
-from holidays import week_done
+from holidays import biweek_on, week_done
 from strategy import DEFAULTS, TRUST_BONUS
 
 DATA_VERSION = "exdiv1"   # 計算指標用的資料處理方式有變時更新（exdiv1：K 線還原除權息）
@@ -55,7 +55,8 @@ def live_picks(result, p=DEFAULTS):
         inst = (s.get("i3_amt") or 0) > 0
         if not (s["ret3"] <= lead_ret - p["lag_gap"] and (s["avgvol20"] or 0) >= p["min_vol"] and (t_sun or t_week) and inst
                 and m.get("state") == 1 and s["ma60"] is not None and s["close"] > s["ma60"]
-                and (s.get("rev_yoy") or 0) > 0 and (s.get("eps") or 0) > 0):
+                and (s.get("rev_yoy") or 0) > 0 and (s.get("eps") or 0) > 0
+                and (p["rev_hi"] <= 0 or (s.get("rev_hi") or 0) >= p["rev_hi"])):
             continue
         score = (t_sun * 10 + t_week * 10 + 8 + (1 <= (s.get("t_streak") or 0) <= 3) * 8 + lead_heat * 0.1
                  + ((s.get("news_score") or 0) > 0) * 5 + ((s.get("rev_yoy_streak") or 0) >= 3) * 5
@@ -93,7 +94,7 @@ def record(result, path=PATH, now=None):
         lines.append({"started": meta["date"], "account": {"port_n": analyze.PORT_N, **analyze.ACCOUNT}})
     # 名單記下後就不能改，基本面缺太多時（來源暫時掛掉）寧可先不記，等重跑
     liquid = [s for s in result["stocks"] if (s["avgvol20"] or 0) >= DEFAULTS["min_vol"]]
-    for k, name in (("eps", "EPS"), ("rev_yoy", "月營收")):
+    for k, name in (("eps", "EPS"), ("rev_yoy", "月營收"), ("rev_hi", "近一年營收")):
         have = sum(s.get(k) is not None for s in liquid)
         if have < 0.9 * len(liquid):
             log(f"⚠ 實盤追蹤：{name}只抓到 {have}/{len(liquid)} 檔，這次先不記錄名單。請稍後再執行一次 update.bat")
@@ -111,10 +112,11 @@ def record(result, path=PATH, now=None):
     return True
 
 
-def evaluate(P, path=PATH, now=None, key="picks"):
+def evaluate(P, path=PATH, now=None, key="picks", every=1):
     """用凍結的名單與實際股價重播帳戶。每週最後交易日收盤決定、下個交易日開盤成交；最新一天以收盤價計算市值。
 
-    key：picks＝網頁推薦（含概念股族群）；official＝只用官方產業分類的對照組。"""
+    key：picks＝網頁推薦（含概念股族群）；official＝只用官方產業分類的對照組。
+    every=2：每兩週換股，只在換股週（holidays.biweek_on）決定買賣，中間那週完全不動。"""
     head, snaps = _read(path)
     if head is None:
         return None
@@ -128,6 +130,8 @@ def evaluate(P, path=PATH, now=None, key="picks"):
     last = len(idx) - 1
     wk = ind.period_keys(idx, "W").values
     week_end = np.append(wk[1:] != wk[:-1], week_done(idx[-1], now))
+    if every == 2:
+        week_end = week_end & np.array([biweek_on(d) for d in idx])
     # 下一個交易日 09:00 前記錄的才有效
     ok = {}
     for s in snaps:
@@ -206,5 +210,6 @@ def run(result, P, C):
         log(f"實盤追蹤：已記錄 {result['meta']['date']} 的推薦名單（track/picks.jsonl）")
     out = evaluate(P)
     out["official"] = evaluate(P, key="official")
+    out["biweek"] = evaluate(P, every=2)
     out["breakout"] = evaluate_breakout(P, C, os.path.join(RAW_DIR, "revenue"))
     return out

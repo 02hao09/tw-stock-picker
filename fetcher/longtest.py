@@ -1,7 +1,8 @@
 """長期檢驗：用 2019 年至今的資料檢查現行規則，結果存成 config/longtest.json 供網頁顯示。
 
 選股規則是看 2024/3 之後的資料訂的，2019～2024/3 當時沒看過。
-但網頁推薦的出場規則（只看季線）是 2026-12-27 看過全部期間才改的，成績偏樂觀；真正沒看過的只有實盤追蹤。
+但網頁推薦的出場規則（只看季線，2026-12-27）和「營收接近一年新高」條件（2026-12-29）都是看過全部期間才改的，成績偏樂觀；
+真正沒看過的只有實盤追蹤。
 只用官方產業分類（概念股清單是現在整理的，有後見之明），股票包含後來下市的公司。
 
 這不是每日流程的一部分，update.bat 不會執行；規則有修改、想重新檢驗時才手動執行：
@@ -28,6 +29,7 @@ import exdiv
 import fundamentals
 import strategy
 from common import CONFIG_DIR, DATA_DIR, RAW_DIR, http_get, log, read_json, write_json
+from holidays import biweek_on
 
 HIST = os.path.join(DATA_DIR, "hist")
 OUT = os.path.join(CONFIG_DIR, "longtest.json")
@@ -35,8 +37,11 @@ FIRST, LAST = date(2019, 1, 2), date(2023, 12, 13)   # 之後的資料在 data/r
 SEEN = "2024-03-22"     # 這天之後的資料，訂選股規則時看過
 SLIP = 0.003            # 假設滑價：買、賣各 0.3%
 OUT_DAYS = (5, 10, 20)  # 資金流出清單的觀察天數
+BI_FRI = [(0, 0), (0, 1)]                              # 每兩週換股：單週、雙週兩種排法各放一半資金
+BI_SPLIT = [(q, w) for q in range(5) for w in (0, 1)]
 RUNS = {                # 名稱 -> (名單, 換股時機)
     "base_fri": ("rec", 0), "base_split": ("rec", "split"),
+    "bi_fri": ("rec", BI_FRI), "bi_split": ("rec", BI_SPLIT),
     "bk_day": ("bk", "daily"), "bk_split": ("bk", "split"),
 }
 
@@ -167,20 +172,28 @@ def account(D, p, rb, i0, i1, slip):
 
 
 def series(D, p, when, i0, i1, slip=0.0):
-    """when：daily＝每天檢查；0～4＝每週最後交易日往前移幾天；split＝資金分五份，各用一個換股日。"""
+    """when：daily＝每天檢查；0～4＝每週最後交易日往前移幾天；split＝資金分五份，各用一個換股日。
+
+    每兩週換股：(天數, 0 或 1)＝每週最後交易日往前移幾天、用哪一週換股。傳入清單時，資金平均分成幾份，各用其中一種。"""
     if when == "daily":
         return account(D, p, list(range(i0, i1)), i0, i1, slip)
-    if when == "split":   # 五份資金各自獨立累積，不互相搬動
-        nav = np.mean([np.cumprod(1 + series(D, p, q, i0, i1, slip)) for q in range(5)], axis=0)
+    parts = list(range(5)) if when == "split" else when
+    if isinstance(parts, list):   # 各份資金獨立累積，不互相搬動
+        navs, traded = [], []
+        for q in parts:
+            navs.append(np.cumprod(1 + series(D, p, q, i0, i1, slip)))
+            traded.append(D["traded"][(p, i0, i1)])
+        nav, D["traded"][(p, i0, i1)] = np.mean(navs, axis=0), float(np.mean(traded))
         return nav / np.r_[1.0, nav[:-1]] - 1
-    rb = [k - when for k in range(i0, i1 + 1) if D["week_end"][k] and i0 <= k - when < i1]
+    q, week = when if isinstance(when, tuple) else (when, None)
+    rb = [k - q for k in range(i0, i1 + 1) if D["week_end"][k] and i0 <= k - q < i1 and (week is None or biweek_on(D["idx"][k]) == (week == 0))]
     return account(D, p, rb, i0, i1, slip)
 
 
 def alpha_t(y, m, lag=10):
     """扣掉跟著 0050 漲跌的部分後，剩餘報酬的 t 值（Newey-West）。
 
-    只檢驗一套規則時大於 2 算明顯；這裡前後試過約 40 種規則，光靠運氣就可能超過 2，所以網頁用「計入滑價後 >= 3」判斷。"""
+    只檢驗一套規則時大於 2 算明顯；這裡前後試過近 200 種規則，光靠運氣就可能超過 2，所以網頁用「計入滑價後 >= 3」判斷。"""
     X = np.column_stack([np.ones(len(y)), m])
     b, *_ = np.linalg.lstsq(X, y, rcond=None)
     Z = X * (y - X @ b)[:, None]
@@ -227,6 +240,7 @@ def evaluate(D):
             sl = series(D, p, w, i0, i1, SLIP)
             out[k] = {**met(runs[k]), "t": alpha_t(runs[k], etf), "slip": {**met(sl), "t": alpha_t(sl, etf)}, "traded": round(D["traded"][(p, i0, i1)], 1)}
         out["shift"] = {p: [met(series(D, p, q, i0, i1))["total"] for q in range(5)] for p in ("rec", "bk")}
+        out["shift"]["bi"] = [met(series(D, "rec", [(q, 0), (q, 1)], i0, i1))["total"] for q in range(5)]
         out["outflow"] = outflow_stats(D, i0, i1)
         res["periods"][key] = out
         if key == "all":

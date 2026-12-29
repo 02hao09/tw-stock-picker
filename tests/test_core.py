@@ -16,6 +16,8 @@ sys.path.insert(0, os.path.join(ROOT, "fetcher"))
 import analyze  # noqa: E402
 import common  # noqa: E402
 import daily  # noqa: E402
+import exdiv  # noqa: E402
+import fundamentals  # noqa: E402
 import holidays  # noqa: E402
 import longtest  # noqa: E402
 import minute  # noqa: E402
@@ -26,7 +28,7 @@ DAY = "2026-12-24"
 
 
 def stock(i, **kw):
-    s = {"code": f"{1000 + i}", "close": 100.0, "avgvol20": 1000, "eps": 1.0, "rev_yoy": 10.0, "rev_yoy_streak": 0, "ret3": 1.0,
+    s = {"code": f"{1000 + i}", "close": 100.0, "avgvol20": 1000, "eps": 1.0, "rev_yoy": 10.0, "rev_hi": 90.0, "rev_yoy_streak": 0, "ret3": 1.0,
          "groups": ["g"], "i3_amt": 1.0, "t3_amt": 0.0, "t_streak": 0, "news_score": 0, "ma60": 90.0,
          "tf": {"d": {"state": 1, "since": 0}, "w": {"state": 1}, "m": {"state": 1}}}
     return {**s, **kw}
@@ -67,7 +69,7 @@ class Track(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))
 
     def test_picks_rule(self):
-        bad = [dict(eps=-1), dict(rev_yoy=-5), dict(i3_amt=-1), dict(ma60=110.0), dict(ret3=6.0), dict(avgvol20=100),
+        bad = [dict(eps=-1), dict(rev_yoy=-5), dict(rev_hi=79.9), dict(rev_hi=None), dict(i3_amt=-1), dict(ma60=110.0), dict(ret3=6.0), dict(avgvol20=100),
                dict(tf={"d": {"state": 1, "since": 0}, "w": {"state": 1}, "m": {"state": -1}})]
         ps = track.live_picks(result([stock(0), stock(1, t3_amt=1.0)] + [stock(10 + i, **b) for i, b in enumerate(bad)]))
         self.assertEqual([c for c, _ in ps], ["1001", "1000"])   # 投信買超排前面，其餘都不合格
@@ -171,6 +173,31 @@ class Adjust(unittest.TestCase):
         self.assertEqual(self.panel([100, 100, 100, 112], days, {}), [100, 100, 100, 112])   # 冷門股的真實跳空不能被抹掉
 
 
+class CorporateEvents(unittest.TestCase):
+    """網頁「我的持股」提醒用的每股現金與股數倍數。"""
+    def test_dividend_kinds(self):
+        row = lambda code, prev, ref, val, kind, cut: ["115年07月01日", code, "", prev, ref, val, kind, "", "", "", cut]
+        j = {"data": [row("1101", "100.00", "95.00", "5.000000", "息", "95.00"), row("1102", "110.00", "100.00", "10.000000", "權", "100.00"),
+                      row("1103", "100.00", "90.00", "10.000000", "權息", "90.00"), row("1104", "24.80", "24.12", "0.671598", "權", "24.80"),
+                      row("00878", "20.00", "19.00", "1.000000", "息", "19.00")]}
+        self.assertEqual(exdiv.info("twse", j)["2026-07-01"],
+                         {"1101": ["息", 5.0, 1], "1102": ["權", 0, 1.1], "1103": ["權息", None, None]})   # 1104 只有現金增資；ETF 不列
+
+    def test_split_and_capital_reduction(self):
+        f = ["恢復買賣日期", "股票代號", "名稱", "停止買賣前收盤價格", "恢復買賣參考價", "減資原因", "詳細資料"]
+        one = lambda name, *r: exdiv.info(name, {"fields": f, "data": [["115/09/07", "1101", "", *r]]})["2026-09-07"]["1101"]
+        self.assertEqual(one("twse_par", "145.50", "36.38", "", ""), ["分割", 0, 4])
+        self.assertEqual(one("twse_cut", "10.00", "20.00", "彌補虧損", ""), ["減資", 0, 0.5])
+        self.assertEqual(one("twse_cut", "17.45", "18.27", "退還股款", ""), ["減資", None, None])
+        detail = "<th>每壹仟股換發新股票:</th><td>600.00000000&nbsp股</td><th>每股退還股款:</th><td>4.00000000&nbsp元/股</td>"
+        self.assertEqual(one("tpex_cut", "13.00", "15.00", "退還股款", detail), ["減資", 4.0, 0.6])
+
+    def test_new_year_without_dividends_is_not_an_error(self):
+        self.assertEqual(exdiv.parse("twse", {"stat": "很抱歉，沒有符合條件的資料!"}), {})
+        with self.assertRaises(KeyError):
+            exdiv.parse("twse", {"stat": "系統忙碌"})
+
+
 class Calendar(unittest.TestCase):
     def setUp(self):
         holidays._days = {"2026-12-25", "2027-01-01"}
@@ -182,6 +209,41 @@ class Calendar(unittest.TestCase):
         self.assertTrue(holidays.week_done(date(2026, 12, 24), datetime(2026, 12, 24, 17)))   # 週五休市，週四就是最後交易日
         self.assertFalse(holidays.week_done(date(2026, 12, 23), datetime(2026, 12, 23, 17)))
         self.assertEqual(holidays.next_sessions(date(2026, 12, 24), 5), ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-04"])
+
+
+class Biweekly(unittest.TestCase):
+    """每兩週換股：換股週固定、中間那週完全不動。"""
+    def setUp(self):
+        holidays._days = {"2026-12-25", "2027-01-01"} | {f"2027-02-{d:02d}" for d in range(8, 13)}
+
+    def tearDown(self):
+        holidays._days = None
+
+    def test_calendar(self):
+        on = [d for d in (date(2026, 12, 24), date(2026, 12, 31), date(2027, 1, 8), date(2027, 1, 15), date(2026, 12, 28), date(2026, 12, 18)) if holidays.biweek_on(d)]
+        self.assertEqual(on, [date(2026, 12, 31), date(2027, 1, 15), date(2026, 12, 28), date(2026, 12, 18)])
+        nx = lambda *d: holidays.biweek_next(date(*d), datetime(*d, 17)).isoformat()
+        self.assertEqual(nx(2026, 12, 29), "2026-12-31")   # 週五休市，週四就是換股日
+        self.assertEqual(nx(2026, 12, 31), "2027-01-15")   # 當天收盤後，下一次是兩週後
+        self.assertEqual(nx(2027, 1, 5), "2027-01-15")
+        self.assertEqual(nx(2027, 1, 29), "2027-02-26")    # 2/8 那週整週休市，再順延兩週
+
+    def test_account_only_trades_on_its_weeks(self):
+        days = [d for d in pd.bdate_range("2026-09-01", "2027-01-19") if not holidays.closed(d)]
+        f = lambda v: pd.DataFrame(v, index=pd.DatetimeIndex(days), columns=["0050", "1101", "1102"])
+        P = {**{k: f(10.0) for k in "ohlc"}, "v": f(1e6), "div": f(1.0)}
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.jsonl")
+            rows = [{"started": "2026-12-24", "account": {"port_n": 10, **analyze.ACCOUNT}}]
+            for day, code in (("2026-12-24", "1101"), ("2026-12-31", "1102"), ("2027-01-08", "1101"), ("2027-01-15", "1101")):
+                rows.append({"date": day, "at": day + " 18:00", "rule": "x", "picks": [[code, 1, 10.0]]})
+            common.write_text(p, "".join(json.dumps(r) + "\n" for r in rows))
+            with mock.patch.object(analyze, "hold_ok", lambda c, m: np.ones(c.shape, bool)):
+                a, b = (track.evaluate(P, path=p, now=datetime(2027, 1, 19, 17), every=e) for e in (1, 2))
+        self.assertEqual([w["date"] for w in a["weeks"]], ["2026-12-24", "2026-12-31", "2027-01-08", "2027-01-15"])
+        self.assertEqual([w["date"] for w in b["weeks"]], ["2026-12-31", "2027-01-15"])
+        self.assertEqual({h["code"]: h["entry"] for h in a["holdings"]}, {"1101": "2026-12-28", "1102": "2027-01-04"})
+        self.assertEqual({h["code"]: h["entry"] for h in b["holdings"]}, {"1102": "2027-01-04", "1101": "2027-01-18"})
 
 
 class Misc(unittest.TestCase):
@@ -202,6 +264,18 @@ class Misc(unittest.TestCase):
             self.assertTrue(np.isnan(x.iloc[0]))
             self.assertEqual(x.iloc[1], 5)
 
+    def test_revenue_near_one_year_high(self):
+        self.assertEqual(fundamentals.rev_hi([500] + [100] * 10 + [50, 80]), 80)   # 超過 12 個月前的高點不算
+        self.assertEqual(fundamentals.rev_hi([None] * 6 + [100] * 5 + [120]), 100)
+        self.assertIsNone(fundamentals.rev_hi([100] * 5))            # 資料不到 6 個月
+        self.assertIsNone(fundamentals.rev_hi([100] * 11 + [None]))   # 最新月份還沒公布
+        with tempfile.TemporaryDirectory() as d:
+            for m in range(1, 11):
+                common.write_json(os.path.join(d, f"2026{m:02d}.json"), {"1101": {"rev": 200 if m == 9 else 100}})
+            x = analyze.rev_hi_panel(d, pd.to_datetime(["2026-06-10", "2026-10-11", "2026-11-10", "2026-11-11"]), ["1101", "1102"])
+            np.testing.assert_equal(x["1101"].values, [np.nan, 100, 100, 50])   # 次月 11 日才看得到新資料
+            self.assertTrue(x["1102"].isna().all())
+
     def test_longtest_matches_current_rules(self):
         self.assertFalse(longtest.load()["stale"], "選股規則改過了：請重跑 fetcher/longtest.py，或確認網頁有顯示過期提示")
 
@@ -221,7 +295,7 @@ class Misc(unittest.TestCase):
 
     def test_defaults_match_page(self):
         js = text(os.path.join(ROOT, "assets", "app.js"))
-        for k in ("w_inst", "w_ret", "w_vol", "w_up", "top_groups", "min_vol", "top_n"):
+        for k in ("w_inst", "w_ret", "w_vol", "w_up", "top_groups", "min_vol", "top_n", "rev_hi"):
             self.assertRegex(js, rf"\b{k}: {json.dumps(strategy.DEFAULTS[k])}\b", k)
 
 

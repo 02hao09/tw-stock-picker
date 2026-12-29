@@ -88,6 +88,8 @@ def main():
         if disp and s["code"] in disp:
             s["disp"] = disp[s["code"]]
     result["meta"]["disp_ok"] = disp is not None
+    # 近 400 天的除權息與股數變動，網頁「我的持股」提醒用
+    result["events"] = exdiv.events((last_date - pd.Timedelta(days=400)).isoformat(), last_date.isoformat(), {s["code"] for s in result["stocks"]})
     log("回測中…")
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["longtest"] = longtest.load()   # 事先算好的 2019 年至今檢驗結果，這裡只讀取

@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 import indicators as ind
-from holidays import month_done, next_sessions, week_done, week_last
+from fundamentals import rev_hi
+from holidays import biweek_next, biweek_on, month_done, next_sessions, week_done, week_last
 from strategy import DEFAULTS, outflow_cross_section, recommend_cross_section
 
 WIN = 3  # 近 3 個交易日
@@ -253,6 +254,7 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
         "chip_date": C["all"].index[-1].strftime("%Y-%m-%d") if len(C["all"]) else None,
         "chip_ok": bool(chip_ok),
         "provisional": provisional, "week_last": week_last(last_date).strftime("%Y-%m-%d"), "sessions": next_sessions(last_date),
+        "biweek": {"on": biweek_on(last_date), "next": biweek_next(last_date).strftime("%Y-%m-%d")},
         "n_stocks": len(stocks),
         "history_from": c.index[0].strftime("%Y-%m-%d"),
     }
@@ -428,6 +430,27 @@ def revenue_panel(rev_dir, index, codes):
     return out
 
 
+def rev_hi_panel(rev_dir, index, codes):
+    """最新月營收是近 12 個月最高的幾 %（時間面板）；公布時間的假設同 revenue_panel。"""
+    out = pd.DataFrame(np.nan, index=index, columns=codes)
+    if not os.path.isdir(rev_dir):
+        return out
+    data = {}
+    for fn in os.listdir(rev_dir):
+        if fn.endswith(".json") and fn[:6].isdigit():
+            with open(os.path.join(rev_dir, fn), encoding="utf-8") as fh:
+                data[int(fn[:4]) * 12 + int(fn[4:6]) - 1] = json.load(fh)
+    months = sorted(data)
+    for i, m in enumerate(months):
+        start = pd.Timestamp((m + 1) // 12, (m + 1) % 12 + 1, 11)
+        end = pd.Timestamp((months[i + 1] + 1) // 12, (months[i + 1] + 1) % 12 + 1, 11) if i + 1 < len(months) else index[-1] + pd.Timedelta(days=1)
+        mask = (index >= start) & (index < end)
+        if mask.any():
+            win = [data.get(k, {}) for k in range(m - 11, m + 1)]
+            out.loc[mask] = np.array([rev_hi([(w.get(c) or {}).get("rev") for w in win]) for c in codes], dtype=float)
+    return out
+
+
 def _signals(P, C, universe, rev_dir):
     """回測要用的每日指標（日 × 股票 的陣列）。和族群分類無關，兩份回測共用一次計算。"""
     codes = [x for x in P["c"].columns if x in universe]
@@ -446,6 +469,7 @@ def _signals(P, C, universe, rev_dir):
     }
     if rev_dir:
         daily["rev_yoy"] = revenue_panel(rev_dir, c.index, codes)
+        daily["rev_hi"] = rev_hi_panel(rev_dir, c.index, codes)
     chip = {    # 以法人資料日期為列
         "inst3": (Cx["all"] * px).rolling(WIN).sum() / 1e8, "trust3": (Cx["t"] * px).rolling(WIN).sum() / 1e8,
         "t_streak": streak_panel(Cx["t"]),
@@ -460,7 +484,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
     (1) 單筆交易：推薦隔天開盤進場，持有 5/10 日或依出場規則；報酬已扣來回成本。
     (2) 模擬帳戶：每週最後一個交易日收盤後選股，隔日開盤等權重換股，扣實際換股成本。
     基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本），以及 0050 買進持有。
-    基本面只套用「營收年增 > 0」（用當時已公布的月營收）；EPS 與消息面沒有歷史資料不納入。
+    基本面只套用營收年增 > 0 與營收接近一年新高（用當時已公布的月營收）；EPS 與消息面沒有歷史資料不納入。
     股票清單是目前上市櫃的公司（有倖存者偏差）。
     detail：傳入空 dict 時只算每日名單與續抱條件並存進去，不做統計（longtest.py 用）。
     """
@@ -660,7 +684,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
         "account_rule": dict(ACCOUNT),
         "note": (f"使用預設參數；推薦隔日開盤進場，報酬已扣來回成本 {COST}%；基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本）。"
                  "模擬帳戶：買進時每檔投入總資金的 1/10，之後放著不調整（不足 10 檔的部分放現金）；開盤漲停視為買不到、依排名遞補，開盤跌停賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
-                 "基本面只套用營收年增>0（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
+                 "基本面只套用營收年增>0 與營收接近一年新高（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
     }
 
 
