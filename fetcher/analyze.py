@@ -8,10 +8,11 @@ import pandas as pd
 
 import indicators as ind
 from fundamentals import rev_hi
-from holidays import biweek_next, biweek_on, month_done, next_sessions, week_done, week_last
+from holidays import biweek_next, biweek_on, month_check, month_done, next_sessions, week_done, week_last
 from strategy import DEFAULTS, outflow_cross_section, recommend_cross_section
 
 WIN = 3  # 近 3 個交易日
+FULL = 10   # 選股會用到的欄位保留的小數位數：網頁和實盤用輸出的數字判斷，先四捨五入會和回測不同（顯示時才取整）
 
 
 # ---------------- 面板 ----------------
@@ -35,9 +36,17 @@ def build_price_panel(price_by_date, exdiv=None):
         P[k] = P[k].where(~no_trade, P["c"]).where(P["c"].notna())
     P["v"] = P["v"].fillna(0).where(P["c"].notna())
     P["a"] = P["a"].fillna(0).where(P["c"].notna())
+    # traded：當天真的有成交（模擬買賣只能用這些日子）；quoted：當天在行情表上；gone：從第幾天起視為下市
+    quoted = np.zeros((len(dates), len(codes)), dtype=bool)
+    for di, d in enumerate(dates):
+        quoted[di, [cidx[x] for x in price_by_date[d]]] = True
+    P["traded"] = ~no_trade & (P["v"] > 0)
+    P["quoted"] = pd.DataFrame(quoted, index=idx, columns=codes)
+    P["gone"] = pd.Series(len(dates) - quoted[::-1].argmax(0) + GONE_DAYS, index=codes)
     return adjust_corporate_actions(P, exdiv, ~no_trade)
 
 
+GONE_DAYS = 20   # 連續這麼多個交易日不在行情表上才視為下市；減資、合併的暫停交易通常比這短，之後會恢復
 BIG_GAP = 0.3   # 開盤跳空超過 ±30%、官方公告又查不到時，視為漏掉的分割或減資（一般股票單日漲跌停 ±10%）
 
 
@@ -82,11 +91,17 @@ def adjust_corporate_actions(P, exdiv=None, traded=None):
     factor = back(split) * P["div"]
     for k in ("o", "h", "l", "c"):
         P[k] = P[k] * factor
-    P["v"] = P["v"] / back(split.where((div - 1).abs() <= 0.11, div))   # 大比例配股也要調整成交量
+    P["vadj"] = back(split.where((div - 1).abs() <= 0.11, div))   # 大比例配股也要調整成交量
+    P["v"] = P["v"] / P["vadj"]   # 換算成現在的股數；要當時的股數時再乘回 vadj（見 avg_lots）
     P["adj_events"] = int(event.values.sum() + (corp != 1).values.sum())
     P["guess"] = [(c.index[i].strftime("%Y-%m-%d"), c.columns[j]) for i, j in zip(*np.nonzero(event.values))]   # 官方沒有、靠跳空推估的
     P["div_events"] = int((div != 1).values.sum())
     return P
+
+
+def avg_lots(P):
+    """20 日均量（張），用當天的股數計算。P["v"] 已換算成現在的股數，直接拿來比門檻，等於提早知道之後會分割或減資。"""
+    return P["v"].rolling(20).mean() * P["vadj"] / 1000
 
 
 def build_chip_panel(chip_by_date, price_index, codes):
@@ -135,7 +150,7 @@ def build_groups(universe, concepts, codes):
     groups = {}
     for code in codes:
         s = universe.get(code)
-        if s:
+        if s and s["industry"]:   # 下市股票可能查不到產業
             groups.setdefault("產業:" + s["industry"], []).append(code)
     cs = set(codes)
     for name, lst in concepts.items():
@@ -169,7 +184,7 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
 
     close = c.iloc[-1]
     chg1 = (c.iloc[-1] / c.iloc[-2] - 1) * 100
-    ret3 = (c.iloc[-1] / c.iloc[-1 - WIN] - 1) * 100
+    ret3 = ((c.iloc[-1] / c.iloc[-1 - WIN] - 1) * 100).where(P["quoted"][codes].iloc[-1])   # 不在今天行情表上的，不算進族群也不推薦
     ret5 = (c.iloc[-1] / c.iloc[-6] - 1) * 100
     ret20 = (c.iloc[-1] / c.iloc[-21] - 1) * 100
     vol_lots = v.iloc[-1] / 1000
@@ -202,10 +217,10 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
         rec = {
             "code": code, "name": u["name"], "market": u["market"], "industry": u["industry"],
             "groups": stock_groups.get(code, []),
-            "close": _r(close[code]), "chg": _r(chg1[code]), "ret3": _r(ret3[code]), "ret5": _r(ret5[code]),
-            "ret20": _r(ret20[code]), "vol": _r(vol_lots[code], 0), "avgvol20": _r(avgvol20[code], 0),
-            "amt3": _r(amt3[code]), "vol_ratio": _r(vol_ratio[code]),
-            "ma20": _r(ma20[code]), "ma60": _r(ma60[code]),
+            "close": _r(close[code]), "chg": _r(chg1[code]), "ret3": _r(ret3[code], FULL), "ret5": _r(ret5[code]),
+            "ret20": _r(ret20[code]), "vol": _r(vol_lots[code], 0), "avgvol20": _r(avgvol20[code], FULL),
+            "amt3": _r(amt3[code], FULL), "vol_ratio": _r(vol_ratio[code]),
+            "ma20": _r(ma20[code]), "ma60": _r(ma60[code], FULL),
             "ma20_up": None if pd.isna(ma20_prev[code]) else bool(ma20[code] > ma20_prev[code]),
             "ma60_up": None if pd.isna(ma60_prev[code]) else bool(ma60[code] > ma60_prev[code]),
             "tf": {k: tf[k].get(code) for k in ("d", "w", "m")},
@@ -214,8 +229,8 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
             rec.update({
                 "f3": _r(chip_lots["f"][code], 0), "t3": _r(chip_lots["t"][code], 0), "d3": _r(chip_lots["d"][code], 0),
                 "i3": _r(chip_lots["all"][code], 0),
-                "f3_amt": _r(chip_amt["f"][code]), "t3_amt": _r(chip_amt["t"][code]),
-                "d3_amt": _r(chip_amt["d"][code]), "i3_amt": _r(chip_amt["all"][code]),
+                "f3_amt": _r(chip_amt["f"][code]), "t3_amt": _r(chip_amt["t"][code], FULL),
+                "d3_amt": _r(chip_amt["d"][code]), "i3_amt": _r(chip_amt["all"][code], FULL),
                 "f1": _r(chip_1d["f"][code], 0), "t1": _r(chip_1d["t"][code], 0), "d1": _r(chip_1d["d"][code], 0),
                 "f_streak": int(f_streak[code]), "t_streak": int(t_streak[code]),
             })
@@ -238,14 +253,14 @@ def compute(P, C, universe, concepts, valuation, revenue, epsm, news):
         base = sum((base_amt.get(m["code"]) or 0) * WIN for m in ms)
         row = {
             "id": g, "type": g.split(":")[0], "name": g.split(":", 1)[1], "n": len(ms),
-            "ret3": _r(float(np.mean(r3))), "ret3_med": _r(float(np.median(r3))),
-            "up_ratio": _r(sum(1 for x in r3 if x > 0) / len(ms), 3),
-            "amt3": _r(amt), "vol_ratio": _r(amt / base) if base else None,
+            "ret3": _r(float(np.mean(r3)), FULL), "ret3_med": _r(float(np.median(r3))),
+            "up_ratio": _r(sum(1 for x in r3 if x > 0) / len(ms), FULL),
+            "amt3": _r(amt), "vol_ratio": _r(amt / base, FULL) if base else None,
             "members": [m["code"] for m in sorted(ms, key=lambda m: -m["ret3"])],
         }
         if chip_ok:
             for k in ("f3_amt", "t3_amt", "d3_amt", "i3_amt"):
-                row[k] = _r(sum(m.get(k) or 0 for m in ms))
+                row[k] = _r(sum(m.get(k) or 0 for m in ms), FULL)
             row["trust_buyers"] = sum(1 for m in ms if (m.get("t_streak") or 0) >= 2)
         group_rows.append(row)
 
@@ -302,7 +317,7 @@ def hold_ok(close, ma60):
 
 
 def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=PORT_N, buffer=True,
-                 bear=None, bear_n=None, fill=None, slip=0.0):
+                 bear=None, bear_n=None, fill=None, slip=0.0, traded=None, gone=None):
     """模擬帳戶：rb 日收盤選股，隔日開盤成交。資金算法和網頁「我的持股」的換股清單相同：
     買進時投入總資產的 1/n（現金不夠就用剩下的），之後放著不調整，漲多的部位會自然變大。
     （2026-12-28 以前是每天免費調回每檔 1/n，和實際操作不同。）
@@ -313,6 +328,8 @@ def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=
     fill："open"＝開盤就漲停視為買不到（跌停開盤賣不掉，隔天再賣）；"locked"＝只有一字漲跌停才算；None＝不考慮。
           買不到時依推薦排名往下遞補。
     slip：每次買、賣各多付的滑價比例（0.003＝0.3%）。
+    traded：每天每檔是否真的有成交；沒成交的日子不能買賣（要賣的隔天再賣、要買的往下遞補）。
+    gone：每檔從第幾天起視為下市；還持有的話，以最後成交價換回現金（合併換股、現金收購的對價通常和最後成交價接近）。
     """
     n_days, rbset = len(Cl), set(rb)
     buy_fee, sell_fee = 0.001425 + slip, 0.004425 + slip
@@ -320,6 +337,8 @@ def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=
     pending, stuck, skipped = None, set(), 0
 
     def blocked(k, j, up):
+        if traded is not None and not traded[k, j]:
+            return True
         if fill is None:
             return False
         if np.isnan(O[k, j]):
@@ -330,6 +349,12 @@ def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=
 
     for k in [i0] + days:
         if k > i0:
+            for j in [j for j in pos if gone is not None and gone[j] <= k]:
+                cash += pos.pop(j) * (1 - sell_fee)
+                del entered[j]
+                stuck.discard(j)
+                if pending is not None and j in pending[0]:
+                    pending[0].remove(j)
             target = None
             if pending is not None:
                 keep, cands, tgt = pending
@@ -346,12 +371,12 @@ def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=
             elif stuck:
                 target = [j for j in pos if j not in stuck]
             if target is not None:
-                total, traded = cash + sum(pos.values()), 0.0
+                total, moved = cash + sum(pos.values()), 0.0
                 sells = [j for j in pos if j not in target]
                 stuck = {j for j in sells if blocked(k, j, False)}
                 for j in sells:
                     if j not in stuck:
-                        traded += pos[j]
+                        moved += pos[j]
                         cash += pos.pop(j) * (1 - sell_fee)
                         del entered[j]
                 slot = (cash + sum(pos.values())) / n
@@ -361,11 +386,11 @@ def _sim_account(rb, i0, days, picks_by_day, O, H, L, Cl, hold_ok, liquid, *, n=
                         continue
                     cash -= amt
                     pos[j], entered[j] = amt / (1 + buy_fee), k
-                    traded += amt
+                    moved += amt
                 if pending is not None:
-                    turns.append(traded / total / 2)
+                    turns.append(moved / total / 2)
                 elif turns:   # 跌停延後賣出的，算進上一次換股
-                    turns[-1] += traded / total / 2
+                    turns[-1] += moved / total / 2
                 pending = None
             if k + 1 < n_days:
                 for j in pos:
@@ -454,7 +479,7 @@ def rev_hi_panel(rev_dir, index, codes):
 def _signals(P, C, universe, rev_dir):
     """回測要用的每日指標（日 × 股票 的陣列）。和族群分類無關，兩份回測共用一次計算。"""
     codes = [x for x in P["c"].columns if x in universe]
-    h, l, c, v, a = (P[k][codes] for k in ("h", "l", "c", "v", "a"))
+    h, l, c, a = (P[k][codes] for k in ("h", "l", "c", "a"))
     Cx = {k: C[k].reindex(columns=codes, fill_value=0) for k in ("t", "all")}
     px = P["raw"][codes].reindex(Cx["all"].index)
     sig = ind.sun_signal(h, l, c)
@@ -463,8 +488,9 @@ def _signals(P, C, universe, rev_dir):
     w_state, w_sig = ind.asof_period_state(h, l, c, "W")
     m_state, _ = ind.asof_period_state(h, l, c, "M")
     daily = {   # 以價格日期為列
-        "ret3": (c / c.shift(WIN) - 1) * 100, "amt3": a.rolling(WIN).sum(), "base3": a.shift(WIN).rolling(20).mean() * WIN,
-        "avgvol20": v.rolling(20).mean() / 1000, "d_sig_recent": (state == 1) & (since <= 2),
+        "ret3": ((c / c.shift(WIN) - 1) * 100).where(P["quoted"][codes]),   # 下市或暫停交易時價格只是沿用，不能算進族群的漲幅
+        "amt3": a.rolling(WIN).sum(), "base3": a.shift(WIN).rolling(20).mean() * WIN,
+        "avgvol20": avg_lots(P)[codes], "d_sig_recent": (state == 1) & (since <= 2),
         "w_state": w_state, "m_state": m_state, "rsi": ind.rsi(c), "close": c, "ma60": c.rolling(60).mean(),
     }
     if rev_dir:
@@ -506,6 +532,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
 
     O, Hi, Lo, Cl = o.values, h.values, l.values, c.values
     divf = P["div"][codes].values
+    traded, gone = P["traded"][codes].values, P["gone"][codes].values
     n_days = len(c.index)
     wk = ind.period_keys(c.index, "W").values
     week_end = np.append(wk[1:] != wk[:-1], week_done(c.index[-1]))
@@ -542,13 +569,13 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
         if i + maxh >= n_days:
             continue
         entry = O[i + 1]
-        valid = ~np.isnan(entry) & (avgvol20[i] >= DEFAULTS["min_vol"])
+        valid = traded[i + 1] & (avgvol20[i] >= DEFAULTS["min_vol"])
         for hz in horizons:
             gross = (Cl[i + hz] / entry - 1) * 100
             gv = gross[valid & ~np.isnan(gross)]
             if len(gv):
                 bench[pp][str(hz)].append(float(gv.mean()))
-            pr = gross[picks]
+            pr = gross[[j for j in picks if traded[i + 1, j]]]
             trades[pp][str(hz)].extend((pr[~np.isnan(pr)] - COST).tolist())
         bench_cache = {}
 
@@ -559,7 +586,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
             return bench_cache[k]
 
         for j in picks:
-            if np.isnan(entry[j]):
+            if not traded[i + 1, j]:
                 continue
             for name, (_, max_hold) in EXITS.items():
                 k_end = min(i + max_hold, n_days - 1)
@@ -579,7 +606,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
 
     if detail is not None:
         detail.update(codes=codes, O=O, H=Hi, L=Lo, Cl=Cl, hold=hold, week_end=week_end, rec=picks_by_day, weak=weak_by_day,
-                      liquid=avgvol20 >= DEFAULTS["min_vol"])
+                      liquid=avgvol20 >= DEFAULTS["min_vol"], traded_on=traded, gone=gone)
         return None
 
     periods = {}
@@ -621,7 +648,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
         days = list(range(i0 + 1, i1 + 1))
         dates = [c.index[k] for k in days]
         out = {}
-        sim = lambda **kw: _sim_account(rb, i0, days, picks_by_day, O, Hi, Lo, Cl, hold, liquid, **kw)
+        sim = lambda **kw: _sim_account(rb, i0, days, picks_by_day, O, Hi, Lo, Cl, hold, liquid, traded=traded, gone=gone, **kw)
         if variants:
             for vn, kw in variants.items():
                 s_ = sim(**kw)
@@ -683,7 +710,7 @@ def backtest(P, C, universe, concepts, horizons=(5, 10), rev_dir=None, variants=
         "periods": periods, "accounts": accounts, "variants": var_out,
         "account_rule": dict(ACCOUNT),
         "note": (f"使用預設參數；推薦隔日開盤進場，報酬已扣來回成本 {COST}%；基準為同日所有日均量≥門檻個股以相同方式進出的平均（未扣成本）。"
-                 "模擬帳戶：買進時每檔投入總資金的 1/10，之後放著不調整（不足 10 檔的部分放現金）；開盤漲停視為買不到、依排名遞補，開盤跌停賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
+                 "模擬帳戶：買進時每檔投入總資金的 1/10，之後放著不調整（不足 10 檔的部分放現金）；開盤漲停或當天沒有成交視為買不到、依排名遞補，開盤跌停或沒有成交賣不掉、隔天再賣；0050 跌破 200 日均線時持股上限 5 檔。"
                  "基本面只套用營收年增>0 與營收接近一年新高（用當時已公布的月營收），EPS、消息面無歷史資料未納入；股票清單為目前上市櫃公司，下市股票不在其中（倖存者偏差，結果會偏樂觀）。"),
     }
 
@@ -718,8 +745,10 @@ def market_bear(P, index, mode="ma200"):
     return (s < s.rolling(200).mean()).reindex(index).fillna(False).values.astype(bool)
 
 
-def market_status(P):
-    """大盤趨勢：0050 相對 200 日均線、日週月日出日落，以及模擬 2 倍槓桿的近期報酬。"""
+def market_status(P, lev=None):
+    """大盤趨勢：0050 相對 200 日均線、日週月日出日落、正2 的近期報酬，以及每月檢查一次的結果。
+
+    lev：正2 還原分割後的實際收盤價（lev.load()）；缺資料的欄位是 None，不用公式估。"""
     if "0050" not in P["c"]:
         return None
     o, h, l, c = (P[k][["0050"]] for k in ("o", "h", "l", "c"))
@@ -734,8 +763,11 @@ def market_status(P):
     for f, key in (("W", "w"), ("M", "m")):
         bars, _ = ind.resample(o, h, l, c, P["v"][["0050"]], f)
         tf[key] = ind.timeframe_summary(bars["h"], bars["l"], bars["c"]).get("0050")
-    dr = s.pct_change().fillna(0)
-    lev = (1 + 2 * dr - 0.01 / 252).cumprod()
+    lv = (pd.Series(dtype=float) if lev is None else lev).reindex(s.index)
+    have = lv.dropna()
+    # 每月最後一個交易日收盤檢查一次；這個月還沒結束時，看上個月的結果
+    done = month_done(s.index[-1])
+    ends = s.index[-1:] if done else s.index[s.index.to_period("M") < s.index[-1].to_period("M")][-1:]
 
     def ret(series, n):
         return _r((series.iloc[-1] / series.iloc[-1 - n] - 1) * 100, 1) if len(series) > n else None
@@ -744,13 +776,15 @@ def market_status(P):
     ytd = {}
     if len(ytd0):
         b = ytd0[-1]
-        ytd = {"etf": _r((s.iloc[-1] / s.loc[b] - 1) * 100, 1), "lev": _r((lev.iloc[-1] / lev.loc[b] - 1) * 100, 1)}
+        ytd = {"etf": _r((s.iloc[-1] / s.loc[b] - 1) * 100, 1), "lev": _r((lv.iloc[-1] / lv.loc[b] - 1) * 100, 1)}
     return {
         "code": "0050", "date": s.index[-1].strftime("%Y-%m-%d"), "close": _r(s.iloc[-1]), "ma200": _r(ma200.iloc[-1]),
         "dist": _r((s.iloc[-1] / ma200.iloc[-1] - 1) * 100), "above": bool(above.iloc[-1]),
         "since": last_flip.strftime("%Y-%m-%d"), "since_days": int(len(above.loc[last_flip:])),
         "ma200_up": bool(ma200.iloc[-1] > ma200.iloc[-21]),
-        "tf": tf, "ret20": {"etf": ret(s, 20), "lev": ret(lev, 20)}, "ytd": ytd,
+        "tf": tf, "ret20": {"etf": ret(s, 20), "lev": ret(lv, 20)}, "ytd": ytd,
+        "lev": {"date": have.index[-1].strftime("%Y-%m-%d"), "close": _r(have.iloc[-1])} if len(have) else None,
+        "month": {"date": ends[0].strftime("%Y-%m-%d"), "above": bool(s[ends[0]] > ma200[ends[0]]), "done": done, "next": month_check(s.index[-1]).strftime("%Y-%m-%d")},
     }
 
 

@@ -94,7 +94,8 @@
       const cTrust3 = (s.t3_amt ?? 0) > 0;   // 投信 3 日買超：兩段回測都提高勝率，優先（+30）
       const newsPos = (s.news_score ?? 0) > 0;
       const revStreak = (s.rev_yoy_streak ?? 0) >= 3;
-      const score = tSun * 10 + tWeek * 10 + cInst * 8 + cTrust * 8 + lead.heat * 0.1 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0) + (cTrust3 ? 30 : 0);
+      // 取到小數 6 位：避免加總順序造成的極小誤差被當成高低
+      const score = +(tSun * 10 + tWeek * 10 + cInst * 8 + cTrust * 8 + lead.heat * 0.1 + (newsPos ? 5 : 0) + (revStreak ? 5 : 0) + (cTrust3 ? 30 : 0)).toFixed(6);
       const gap = lead.ret3 - s.ret3;
       const reasons = [`<span class="tag hot">${esc(lead.name)} 熱度 ${fmt(lead.heat, 0)}</span>`,
         `<span class="tag hot">${gap >= 0.05 ? `落後族群 ${fmt(gap, 1)}%` : "與族群同步"}</span>`];
@@ -110,7 +111,9 @@
       if (isNum(s.rev_hi)) reasons.push(`<span class="tag fund">${s.rev_hi >= 100 ? "營收創近一年新高" : `營收為近一年最高的 ${fmt(s.rev_hi, 0)}%`}</span>`);
       out.push({ s, lead, score, reasons });
     }
-    out.sort((a, b) => b.score - a.score);
+    // 同分時看營收接近近一年新高的程度，再看法人 3 日買超佔成交金額的比例（同 fetcher/strategy.py 的 rank_picks）
+    const instRatio = (s) => (s.amt3 > 0 ? (s.i3_amt ?? 0) / s.amt3 : 0);
+    out.sort((a, b) => b.score - a.score || (b.s.rev_hi ?? 0) - (a.s.rev_hi ?? 0) || instRatio(b.s) - instRatio(a.s));
     return out.slice(0, limit);
   }
 
@@ -312,9 +315,9 @@
     const P = LT.periods, A = P.all, yrs = fmt((new Date(A.to) - new Date(A.from)) / 31557600000, 1), slip = `${fmt(LT.slip, 1)}%`;
     const span = (k) => `${ym(P[k].from)}～${ym(P[k].to)}`;
     const vs = (x, y) => (x > y ? "贏過" : "輸給");
-    const sure = ["base_split", "bk_day", "bk_split"].some((k) => A[k].slip.t >= 3);   // 試過近 200 種規則，門檻要比單一檢驗的 2 高
+    const sure = ["base_split", "bk_day", "bk_split"].some((k) => A[k].slip.t >= 3);   // 試過約 300 種規則，門檻要比單一檢驗的 2 高
     const RW = [["etf", "0050 買進持有"], ["base_fri", "網頁推薦規則：每週五換股"], ["base_split", "網頁推薦規則：分五天換股"],
-      ["bi_fri", "網頁推薦規則：<b>每兩週</b>五換股"], ["bi_split", "網頁推薦規則：<b>每兩週</b>，分五天換股"],
+      ["bi_fri", "網頁推薦規則：<b>每兩週</b>五換股 <small class='muted'>（實際排程）</small>"], ["bi_alt", "　└ 換股週剛好錯開一週 <small class='muted'>（比較用）</small>"], ["bi_split", "網頁推薦規則：<b>每兩週</b>，十種排法平均"],
       ["bk_day", "領漲股突破：每天檢查 <small class='muted'>（實盤觀察中）</small>"], ["bk_split", "領漲股突破：分五天換股"]];
     const row = ([k, lbl]) => `<tr><td class="l">${lbl}</td>${LT_PER.map((p) => `<td>${pct(P[p][k].total, 0)}</td><td>${pct(P[p][k].mdd, 0)}</td>`).join("")}
       <td>${A[k].slip ? pct(A[k].slip.total, 0) : "–"}</td><td>${A[k].slip ? pct(A[k].slip.mdd, 0) : "–"}</td></tr>`;
@@ -325,21 +328,22 @@
       <div class="rec-bear"><b>${sure ? "⚠ 過去的成績不代表未來" : "⚠ 目前沒有可靠證據顯示這兩套策略能贏過 0050"}</b>
         <ul><li><b>網頁推薦規則</b>（分五天換股）：前 5 年 ${pct(P.new.base_split.total, 0)}，${vs(P.new.base_split.total, P.new.etf.total)} 0050 的 ${pct(P.new.etf.total, 0)}；2024/3 之後 ${pct(P.seen.base_split.total, 0)}，${vs(P.seen.base_split.total, P.seen.etf.total)} 0050 的 ${pct(P.seen.etf.total, 0)}。加上滑價後，${yrs} 年共 ${pct(A.base_split.slip.total, 0)}，0050 是 ${pct(A.etf.total, 0)}。</li>
           <li><b>領漲股突破</b>（每天檢查）：${yrs} 年 ${pct(A.bk_day.total, 0)}，但最大回撤 ${pct(A.bk_day.mdd, 0)}${y22 ? `，2022 年 ${pct(y22.bk_day, 0)}（0050 ${pct(y22.etf, 0)}）` : ""}。</li>
-          ${sure ? "" : "<li>扣掉跟著大盤漲跌的部分後，兩套策略多賺的都不夠明顯。前後試過近 200 種規則，挑出來的本來就容易好看，還不能排除只是運氣。</li>"}
-          <li>成績偏樂觀：選股規則是看 2024/3 之後的資料訂的，網頁推薦的出場規則（只看季線）和「營收接近一年新高」條件，是 2026-12-27 和 12-29 看過全部期間後才加的。真正沒看過的資料只有「📒 實盤追蹤」。</li></ul></div>
+          ${sure ? "" : "<li>扣掉跟著大盤漲跌的部分後，兩套策略多賺的都不夠明顯。前後試過約 300 種規則，挑出來的本來就容易好看，還不能排除只是運氣。</li>"}
+          <li>成績偏樂觀：選股規則是看 2024/3 之後的資料訂的，網頁推薦的出場規則（只看季線）和「營收接近一年新高」條件，是 2026-12-27 和 12-29 看過全部期間後才加的。真正沒看過的資料只有「📒 實盤追蹤」。</li>
+          <li>2026-12-30 修正了回測資料（補回下市股票的營收與產業、成交量不再提前反映分割、沒有成交的日子不能買賣），<b>成績比之前顯示的低</b>，以現在這張表為準。</li></ul></div>
       <div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">策略</th>${LT_PER.map((p) => `<th class="nosort" colspan="2">${LT_NAME[p]}<br><span class="muted">${span(p)}</span></th>`).join("")}<th class="nosort" colspan="2">全部，加計滑價<br><span class="muted">買賣各 ${slip}</span></th></tr>
         <tr>${'<th class="nosort">總報酬</th><th class="nosort">最大回撤</th>'.repeat(4)}</tr></thead><tbody>${RW.filter(([k]) => A[k]).map(row).join("")}</tbody></table></div>
       <p class="hint">「分五天換股」是把資金分成五份，各用一個換股日，成績比較不會只靠剛好選到好日子。滑價是實際成交價比開盤價差的部分，買賣越頻繁影響越大：網頁推薦規則每年買賣總額約是資金的 ${fmt(A.base_split.traded, 0)} 倍，領漲股突破約 ${fmt(A.bk_day.traded, 0)} 倍。${A.bi_split ? `<br>
-        「每兩週」是規則相同、隔週才檢查一次，中間那週不買也不賣；單週換和雙週換兩種排法各放一半資金。每年買賣總額約 ${fmt(A.bi_split.traded, 0)} 倍。它的報酬和每週換股差不多，主要好處是少操作一半、少付一點成本，不是賺更多。` : ""}</p>
+        「每兩週」是規則相同、隔週才檢查一次，中間那週不買也不賣，每年買賣總額約 ${fmt(A.bi_fri.traded, 0)} 倍。<b>「實際排程」是你在「我的持股」選每兩週時真正照著做的那一種</b>；錯開一週只是換個起點，規則完全相同，兩者的差距就是運氣成分。「十種排法」是五種換股日 × 兩種換股週。` : ""}</p>
       <h4 class="bt-h">📈 投入 100 萬的變化 <small class="muted">單位：萬元，未計滑價；縱軸每格是相同的倍數，不是相同的金額</small></h4>
       <div id="lt-legend" class="lt-legend"></div>
       <div id="lt-curve" class="bt-curve"></div>
       <h4 class="bt-h">📅 每年報酬</h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l">策略</th>${LT.years.map((y) => `<th class="nosort">${y.y}${ym(A.from) === `${y.y}/01` || y.y > +A.from.slice(0, 4) ? "" : `<br><span class="muted">${+A.from.slice(5, 7)} 月起</span>`}</th>`).join("")}</tr></thead>
-        <tbody>${[...ltLine, ...(A.bi_split ? [["bi_split", "", "網頁推薦規則"]] : [])].map(([k, , t]) => `<tr><td class="l">${t}${k === "base_split" ? "（分五天換股）" : k === "bi_split" ? "（每兩週，分五天換股）" : k === "bk_day" ? "（每天檢查）" : ""}</td>${LT.years.map((y) => `<td>${pct(y[k], 0)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+        <tbody>${[...ltLine, ...(A.bi_alt ? [["base_fri", "", "網頁推薦規則"], ["bi_fri", "", "網頁推薦規則"]] : [])].map(([k, , t]) => `<tr><td class="l">${t}${{ base_split: "（分五天換股）", base_fri: "（每週五換股）", bi_fri: "（每兩週五換股，實際排程）", bk_day: "（每天檢查）" }[k] || ""}</td>${LT.years.map((y) => `<td>${pct(y[k], 0)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
       <h4 class="bt-h">🎲 換股日差幾天，成績差多少 <small class="muted">規則相同，只移動每週的換股日；差距越大，代表成績裡的運氣成分越多</small></h4>
       <div class="table-wrap"><table><thead><tr><th class="nosort l">策略</th><th class="nosort l">期間</th><th class="nosort">每週最後交易日</th>${[1, 2, 3, 4].map((n) => `<th class="nosort">早 ${n} 天</th>`).join("")}<th class="nosort">同期 0050</th></tr></thead>
-        <tbody>${shiftRow("new", "rec", "網頁推薦規則")}${shiftRow("seen", "rec", "網頁推薦規則")}${P.new.shift.bi ? shiftRow("new", "bi", "網頁推薦規則：每兩週") + shiftRow("seen", "bi", "網頁推薦規則：每兩週") : ""}${shiftRow("new", "bk", "領漲股突破")}${shiftRow("seen", "bk", "領漲股突破")}</tbody></table></div>
+        <tbody>${shiftRow("new", "rec", "網頁推薦規則")}${shiftRow("seen", "rec", "網頁推薦規則")}${P.new.shift.bi ? shiftRow("new", "bi", "每兩週（實際排程）") + shiftRow("seen", "bi", "每兩週（實際排程）") + shiftRow("new", "bi_alt", "每兩週（錯開一週）") + shiftRow("seen", "bi_alt", "每兩週（錯開一週）") : ""}${shiftRow("new", "bk", "領漲股突破")}${shiftRow("seen", "bk", "領漲股突破")}</tbody></table></div>
       <p class="hint">算法：${fmt(LT.stocks, 0)} 檔普通股，含 ${LT.gone} 檔後來下市的公司；族群只用官方產業分類，不含 config/concepts.json（那份清單是現在整理的，回測會偏高），所以和網頁實際推薦的名單不完全相同。
         收盤後選股、隔日開盤買賣，已扣手續費與證交稅，開盤漲停視為買不到，0050 跌破 200 日均線時最多持有 5 檔，股利再投入。買進時每檔投入總資金的 1/10，之後放著不調整。沒有納入 EPS、新聞與處置股限制。</p>`;
   }
@@ -451,6 +455,7 @@
   }
 
   // ---------------- 大盤趨勢 ----------------
+  const coreName = (w) => `${fmt((1 - w) * 100, 0)}% 0050＋${fmt(w * 100, 0)}% 正2`;
   function renderMarket() {
     const mk = D.market;
     const el = $("#market");
@@ -460,11 +465,11 @@
     const yrs = mt ? Math.round((new Date(mt.to) - new Date(mt.from)) / 31557600000) : 0;
     const longTest = mt ? `<details class="bt-old"><summary>${yrs} 年長期檢驗：跌破 200 日線就空手，真的有用嗎？</summary>
       <div class="table-wrap"><table><thead><tr><th class="nosort l">做法</th><th class="nosort">年化報酬</th><th class="nosort">最大回撤</th><th class="nosort">買賣次數</th>${mt.periods.map((p) => `<th class="nosort">${p.name}<br><span class="muted">${ym(p.from)}～${ym(p.to)}</span></th>`).join("")}</tr></thead>
-        <tbody>${mtRow("hold", "一直持有")}${mtRow("day", "跌破 200 日線空手，每天檢查")}${mtRow("month", "跌破 200 日線空手，每月檢查一次")}${mtRow("lev", "正2 一直持有")}${mtRow("lev_day", "正2，跌破 200 日線空手，每天檢查")}</tbody></table></div>
+        <tbody>${mtRow("hold", "一直持有")}${mtRow("day", "跌破 200 日線空手，每天檢查")}${mtRow("month", "跌破 200 日線空手，每月檢查一次")}${mtRow("lev", "正2 一直持有")}${mtRow("lev_day", "正2，跌破 200 日線空手，每天檢查")}${R.core ? mtRow("core", `${coreName(mt.core_w)}，跌破時正2 換回 0050，每月檢查`) : ""}</tbody></table></div>
       <p class="hint"><b>怎麼看</b>：空手規則的作用是少跌，不是多賺。兩次大崩盤時幫助很大，但長期多頭時會因為反覆進出而少賺很多。
         能承受資產腰斬、又不會中途賣掉的人，一直持有就好；怕撐不住的人，每月檢查一次就夠，不必每天進出。<b>正2 一直持有曾經跌掉九成。</b><br>
         用證交所大盤指數計算（${ym(mt.from)}～${ym(mt.to)}；2003 年起含息，之前不含），不是 0050 的實際價格。收盤判斷、隔天收盤買賣，已扣 ETF 交易成本，空手期間不計利息。
-        每月檢查是不同檢查日的平均。正2 的費用依 00631L 的實際表現估算。各期間欄位是年化報酬。</p></details>` : "";
+        每月檢查是不同檢查日的平均。00631L 在 2014 年才上市，這張表的正2 是用大盤每日漲跌 × 2、扣每年 2.5% 費用估算。各期間欄位是年化報酬。</p></details>` : "";
     el.innerHTML = `<h3>🧭 大盤趨勢（核心部位進出參考） <small>以 0050 判斷；資料日 ${mk.date}</small></h3>
       <div class="mk-grid">
         <div class="mk-main ${mk.above ? "bull" : "bear"}">
@@ -474,8 +479,8 @@
         </div>
         <div>
           <div>日 ${sunCell(mk.tf.d, "d")}　週 ${sunCell(mk.tf.w, "w")}　月 ${sunCell(mk.tf.m, "m")}</div>
-          <div>近 20 日：0050 ${pct(mk.ret20.etf, 1)}　模擬正2 ${pct(mk.ret20.lev, 1)}</div>
-          ${mk.ytd && isNum(mk.ytd.etf) ? `<div>今年以來：0050 ${pct(mk.ytd.etf, 1)}　模擬正2 ${pct(mk.ytd.lev, 1)}</div>` : ""}
+          <div>近 20 日：0050 ${pct(mk.ret20.etf, 1)}　正2 ${pct(mk.ret20.lev, 1)}</div>
+          ${mk.ytd && isNum(mk.ytd.etf) ? `<div>今年以來：0050 ${pct(mk.ytd.etf, 1)}　正2 ${pct(mk.ytd.lev, 1)}</div>` : ""}
         </div>
         <div class="muted">
           ${mt ? `<div>跌破 200 日線就空手（${yrs} 年檢驗）</div>
@@ -485,8 +490,9 @@
       </div>
       <p class="hint">${mk.above
         ? "0050 站上 200 日均線：長期趨勢偏多，核心部位（0050／正2）可續抱。"
-        : "0050 跌破 200 日均線：長期趨勢轉弱。若採「正2＋200 日線濾網」，規則是出場改持現金，等重新站上再進場；個股推薦也應降低部位。"}
-        正2 為依 0050 每日漲跌 ×2、扣年費 1% 模擬，與實際 00631L 有追蹤誤差；槓桿 ETF 在盤整與空頭會加速耗損，請自行評估能否承受資產腰斬。</p>${longTest}`;
+        : "0050 跌破 200 日均線：長期趨勢轉弱，不要新買正2；個股推薦也應降低部位。"}
+        有搭配正2 的話，每月最後一個交易日檢查一次，跌破就換回 0050，要換幾股看「💼 我的持股」的 0050／正2 試算。<br>
+        正2 是 00631L 的實際收盤價（已還原分割）。它主要持有大盤期貨，台積電獨強時會跟不上 0050 的兩倍；盤整與空頭時耗損會加快，請自行評估能否承受資產腰斬。</p>${longTest}`;
   }
 
   // ---------------- 篩選頁 ----------------
@@ -871,6 +877,10 @@
   const N_MAX = (D.backtest && D.backtest.port_n) || 10;
   const N_BEAR = (D.backtest && D.backtest.account_rule && D.backtest.account_rule.bear_n) ?? 5;
   let H = Object.assign({ cash: 0, realized: 0, disc: 10, minfee: 20, every: 1, rows: [], due: [] }, JSON.parse(localStorage.getItem(LS_HOLD) || "{}"));
+  const CORE_W = 30;   // 正2 預設佔核心部位三成（同 fetcher/markettest.py 的 CORE）
+  const cleanCore = (x) => ({ etf: Math.floor(x.etf) || 0, lev: Math.floor(x.lev) || 0, cash: +x.cash || 0, w: x.w >= 0 && x.w <= 50 ? +x.w : CORE_W, at: String(x.at || "") });
+  H.core = cleanCore(H.core || {});
+  const twToday = () => new Date(Date.now() + 288e5).toISOString().slice(0, 10);
   // 買進手續費（折數、每筆最低金額可在頁面設定）；賣出另加 0.3% 證交稅
   const buyFee = (amt) => (amt > 0 ? Math.max(H.minfee, amt * 0.001425 * H.disc / 10) : 0);
   const sellFee = (amt) => (amt > 0 ? buyFee(amt) + amt * 0.003 : 0);
@@ -945,9 +955,85 @@
     return { off, bear, sells, keeps, total, slot, target, room, buys, backup, cash, value, cost, traded, due };
   }
 
+  // ---- 0050／正2 試算（規則同 fetcher/markettest.py 的 core()）：每月最後一個交易日檢查，站上 200 日線時正2 佔 w%、其餘 0050，
+  //      跌破就把正2 換成 0050。平常放著不動，每年 12 月那次檢查調回比例。H.core.at＝最後一次改股數的日期，用來判斷之後有沒有分割
+  const etfSellFee = (amt) => (amt > 0 ? buyFee(amt) + amt * 0.001 : 0);   // ETF 的證交稅是 0.1%
+  function corePlan() {
+    const mk = D.market, mo = mk && mk.month, c = H.core;
+    if (!mo) return null;
+    const px = { etf: mk.close, lev: mk.lev ? mk.lev.close : null }, w = c.w / 100;
+    const out = { mo, px, split: (mk.splits || []).filter(([d, code]) => c.at && d > c.at && (code === "0050" ? c.etf : c.lev) > 0) };
+    if (!px.lev && (c.lev > 0 || w > 0)) return { ...out, noPx: true };
+    const val = { etf: c.etf * px.etf, lev: c.lev * (px.lev || 0) }, total = val.etf + val.lev + c.cash;
+    const dec = mo.done && mo.date.slice(5, 7) === "12";
+    // on：檢查結果是不是站上；回傳照規則要做的買賣（用收盤價估股數）
+    const trades = (on, yearly) => {
+      const want = on ? w : 0, full = on ? !c.lev || yearly || !want : c.lev > 0;   // 狀態改變或年底：整個調到目標；否則只把新的現金投進去
+      const goal = full ? { lev: total * want, etf: total * (1 - want) } : { lev: val.lev + c.cash * want, etf: val.etf + c.cash * (1 - want) };
+      const list = [], after = { etf: c.etf, lev: c.lev }, near = total * 0.01;   // 差不到 1% 就不動
+      let cash = c.cash, cost = 0;
+      for (const k of ["lev", "etf"]) {
+        const over = val[k] - goal[k], n = goal[k] === 0 ? c[k] : Math.min(c[k], Math.floor(over / px[k]));
+        if (n > 0 && (goal[k] === 0 || over > near)) {
+          const amt = n * px[k], fee = etfSellFee(amt);
+          cash += amt - fee; cost += fee; after[k] -= n; list.push({ side: "賣出", k, n, amt });
+        }
+      }
+      for (const k of ["lev", "etf"]) {
+        const have = Math.min(goal[k] - val[k], cash);
+        if (have <= near) continue;
+        const n = Math.floor(Math.min(have / (1 + 0.001425 * H.disc / 10), have - H.minfee) / px[k]);
+        if (n < 1) continue;
+        const amt = n * px[k], fee = buyFee(amt);
+        cash -= amt + fee; cost += fee; after[k] += n; list.push({ side: "買進", k, n, amt });
+      }
+      return { on, list, after: { ...after, cash: Math.round(cash) }, cost };
+    };
+    // 檢查日照結果做；過了檢查日才更新，而且上次的結果是跌破、手上還有正2 時，補做那一次的賣出
+    const late = !mo.done && !mo.above && c.lev > 0;
+    return { ...out, val, total, late, act: mo.done || late ? trades(mo.above, dec) : null, preview: mo.done ? null : trades(D.market.above, mo.next.slice(5, 7) === "12") };
+  }
+  function renderCore() {
+    const el = $("#core-body"), c = H.core, p = corePlan(), nm = { etf: "0050", lev: "正2（00631L）" }, md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}`;
+    $("#c-etf").value = c.etf || ""; $("#c-lev").value = c.lev || ""; $("#c-cash").value = c.cash || ""; $("#c-w").value = c.w;
+    if (!p) { el.innerHTML = '<p class="muted">沒有大盤資料，請先執行 update.bat。</p>'; return; }
+    const mt = D.markettest, rl = mt && mt.real, core = mt && mt.rows.core;
+    const li = (t) => t.list.map((x) => `<li><b>${x.side}</b> ${nm[x.k]} <b>${sharesTxt(x.n)}</b>　約 ${money(x.amt)} 元（以收盤 ${fmt(p.px[x.k])} 估算）</li>`).join("") || "<li>不用買賣。</li>";
+    const state = (on) => (on ? "站上 200 日線" : "跌破 200 日線");
+    const sat = holdPlan().total, share = p.total > 0 && sat > 0 ? (sat / (sat + p.total)) * 100 : null;
+    let body;
+    if (p.split.length) body = p.split.map(([d, code, k]) => `<div class="rec-bear">⚠ ${code} 在 ${d} ${k > 1 ? "分割" : "反分割"}，1 股變 ${+k.toFixed(4)} 股。<b>請先把上面的股數改成現在的股數</b>，再看要買賣多少。</div>`).join("");
+    else if (p.noPx) body = '<div class="rec-bear">⚠ 這次沒有抓到正2 的價格，請再執行一次 update.bat。</div>';
+    else if (!(p.total > 0)) body = `<p class="muted">填入 0050、正2 的股數和核心現金，這裡就會算出每月檢查日要不要換、各買賣幾股。</p>
+      <p>${p.mo.done ? `今天是檢查日，結果是<b>${state(p.mo.above)}</b>` : `下一次檢查日是 <b>${p.mo.next}</b>；${md(D.market.date)} 收盤是<b>${state(D.market.above)}</b>`}。</p>`;
+    else {
+      const lev = p.val.lev / p.total, times = (p.val.etf + 2 * p.val.lev) / p.total;
+      body = `<p>核心部位 <b>${money(p.total)}</b> 元：0050 ${fmt((p.val.etf / p.total) * 100, 0)}%、正2 ${fmt(lev * 100, 0)}%、現金 ${fmt((c.cash / p.total) * 100, 0)}%，漲跌約是大盤的 ${fmt(times, 1)} 倍。</p>
+        ${p.act ? `<p>${p.late ? `<b>上次檢查日（${p.mo.date}）是跌破 200 日線，正2 還沒換掉。</b>照規則下一個交易日就要換：` : `<b>今天是檢查日，${state(p.mo.above)}。</b>下一個交易日照這張清單做：`}</p>
+          <ul class="todo">${li(p.act)}</ul>
+          ${p.act.list.length ? `<p>手續費和證交稅約 <b>${money(p.act.cost)}</b> 元，做完現金約剩 ${money(p.act.after.cash)} 元。<button class="ghost mini" id="c-done">已照做，更新股數</button></p>` : ""}`
+        : `<p><b>現在不用買賣。</b>下一次檢查日是 <b>${p.mo.next}</b>，當天收盤後更新資料再看。</p>
+          <p class="muted">先試算：如果到時候和 ${md(D.market.date)} 一樣是${state(p.preview.on)}，要做的是</p><ul class="todo muted">${li(p.preview)}</ul>`}`;
+    }
+    if (D.market.lev && D.market.lev.date !== D.meta.date) body += `<div class="rec-bear">⚠ 正2 的價格停在 ${D.market.lev.date}，股數只是估算。</div>`;
+    if (share !== null) body += `<p>選股資金佔全部的 <b>${fmt(share, 0)}%</b>${share > 20 ? "，超過建議的兩成。選股的成績起伏大，目前沒有證據能穩定贏過 0050。" : "，在建議的兩成以內。"}</p>`;
+    el.innerHTML = `${body}
+      <details class="bt-old"><summary>這樣做過去的成績和風險</summary>
+      <ul>${rl ? `<li>${ym(rl.from)}～${ym(rl.to)} 用實際價格算，已扣成本，${coreName(mt.core_w)}：<b>${pct(rl.core.total, 0)}</b>、最大回撤 ${pct(rl.core.mdd, 0)}；一直持有 0050：${pct(rl.hold.total, 0)}、${pct(rl.hold.mdd, 0)}。換一天檢查，結果在 ${pct(rl.core.min, 0)}～${pct(rl.core.max, 0)} 之間。<span class="muted">（用收盤價算，所以 0050 和推薦頁的長期檢驗差一點）</span></li>` : ""}
+        ${core ? `<li>${ym(mt.from)} 至今用大盤指數估算：年化 ${pct(core.all.cagr, 1)}，一直持有是 ${pct(mt.rows.hold.all.cagr, 1)}；但<b>最慘曾經跌掉 ${fmt(-core.all.mdd, 0)}%</b>，一直持有是 ${fmt(-mt.rows.hold.all.mdd, 0)}%。</li>` : ""}
+        <li>多賺的部分是多承擔風險換來的，不是判斷比較準。大盤長期下跌時會輸給只抱 0050。</li>
+        <li>0050 配息、另外存入的錢請自己加到「核心現金」，下一次檢查日會一起算進去。</li></ul></details>`;
+    if ($("#c-done")) $("#c-done").addEventListener("click", () => {
+      if (!confirm("股數和現金會改成清單做完的估算結果。實際成交價不同的話，之後請再改核心現金。")) return;
+      Object.assign(c, p.act.after, { at: twToday() });
+      saveHold(); renderHold();
+    });
+  }
+
   let selling = null;   // 正在填賣出股數的那筆持股
   const REC_KEYS = Object.keys(DEFAULTS).filter((k) => k !== "top_n" && !k.startsWith("out_"));
   function renderHold() {
+    renderCore();
     const pl = holdPlan(), el = $("#hold-body");
     const custom = REC_KEYS.some((k) => P[k] !== DEFAULTS[k]);
     const old = (Date.now() - new Date(D.meta.date + "T00:00:00+08:00")) / 86400000 > 5;
@@ -1081,6 +1167,12 @@
       saveHold(); renderHold();
     }));
   }
+  [["etf", 1], ["lev", 1], ["cash", 0], ["w", 0]].forEach(([k, shares]) => $("#c-" + k).addEventListener("change", (e) => {
+    const x = Math.max(0, Number(e.target.value) || 0);
+    H.core[k] = k === "w" ? Math.min(50, x) : shares ? Math.floor(x) : x;
+    if (shares) H.core.at = twToday();
+    saveHold(); renderHold();
+  }));
   $("#h-cash").addEventListener("change", (e) => { H.cash = Math.max(0, Number(e.target.value) || 0); saveHold(); renderHold(); });
   $("#h-every").addEventListener("change", (e) => { H.every = e.target.value === "2" ? 2 : 1; saveHold(); renderHold(); });
   $("#h-disc").addEventListener("change", (e) => { const x = Number(e.target.value); H.disc = x > 0 && x <= 10 ? x : 10; saveHold(); renderHold(); });
@@ -1097,7 +1189,7 @@
       H.cash = Math.max(0, Math.round(H.cash - pay));
     }
     // 從現金扣除＝剛買的，沒填買進日就當作今天（台灣時間）
-    const day = $("#h-date").value || ($("#h-deduct").checked ? new Date(Date.now() + 288e5).toISOString().slice(0, 10) : "");
+    const day = $("#h-date").value || ($("#h-deduct").checked ? twToday() : "");
     if (same) {   // 同一檔加碼：合併成加權平均成本
       settle(same);
       same.px = Math.round(((same.px * same.shares + px * n) / (same.shares + n)) * 10000) / 10000;
@@ -1120,8 +1212,9 @@
       const x = JSON.parse(await f.text());
       const good = x && isNum(x.cash) && Array.isArray(x.rows) && x.rows.every((r) => typeof r.code === "string" && r.px > 0 && r.shares > 0);
       if (!good) throw new Error("format");
-      if (H.rows.length && !confirm("匯入會取代目前的持股紀錄，要繼續嗎？")) return;
-      H = { cash: x.cash, realized: isNum(x.realized) ? x.realized : 0,
+      if ((H.rows.length || H.core.etf || H.core.lev) && !confirm("匯入會取代目前的持股紀錄，要繼續嗎？")) return;
+      H = { core: x.core ? cleanCore(x.core) : H.core,   // 舊的備份沒有 0050／正2，保留目前填的
+        cash: x.cash, realized: isNum(x.realized) ? x.realized : 0,
         disc: x.disc > 0 && x.disc <= 10 ? x.disc : H.disc, minfee: x.minfee >= 0 ? x.minfee : H.minfee, every: x.every === 2 ? 2 : x.every === 1 ? 1 : H.every,
         rows: x.rows.map((r) => ({ code: r.code, px: +r.px, shares: Math.floor(+r.shares), date: String(r.date || ""),
           ...(isNum(r.div) ? { div: r.div } : {}), ...(Array.isArray(r.done) ? { done: r.done.map(String) } : {}) })),
@@ -1141,15 +1234,27 @@
     const has = isNum(t.total), of = t.official || {}, bi = t.biweek || {}, biWeek = Object.fromEntries((bi.weeks || []).map((w) => [w.date, w]));
     const ofWeek = Object.fromEntries((of.weeks || []).map((w) => [w.date, w]));
     const bk = t.breakout || {}, bkWeek = Object.fromEntries((bk.weeks || []).map((w) => [w.date, w]));
+    const wkly = [["bw", "每週檢查，跌破季線才賣"], ["b90", "每週檢查，再加營收達近一年最高的 90%"]].map(([k, name]) => ({ k, name, ...((bk.weekly || {})[k] || {}) })).filter((x) => x.start);
+    const wkWeek = Object.fromEntries(wkly.map((x) => [x.k, Object.fromEntries(x.weeks.map((w) => [w.date, w]))]));
+    const bkRow = (name, x, lt, note) => `<tr><td class="l">${name}</td><td>${x.from || `<span class="muted">${x.start} 收盤後開始</span>`}</td><td>${pct(x.total)}</td><td>${pct(x.mdd)}</td><td>${pct(x.etf)}</td>
+        ${lt && lt.slip ? `<td>${pct(lt.slip.total, 0)}</td><td>${pct(lt.slip.mdd, 0)}</td>` : "<td>–</td><td>–</td>"}<td class="l wrap">${x.signals.map(nm).join("、") || "沒有"}</td></tr>`;
+    const LA = LT && LT.periods.all, LS = LT && LT.periods.seen;
     const holdTable = (rows) => `<div class="table-wrap"><table><thead><tr><th class="nosort l">股票</th><th class="nosort">買進日</th><th class="nosort">買進價</th><th class="nosort">收盤</th><th class="nosort">報酬</th></tr></thead>
         <tbody>${rows.map((x) => `<tr><td class="l">${nm(x.code)}</td><td>${x.entry}</td><td>${fmt(x.entry_px)}</td><td>${fmt(x.close)}</td><td>${pct(x.ret)}</td></tr>`).join("")}</tbody></table></div>`;
     const bkHtml = bk.start ? `<h4 class="bt-h">🔭 觀察中：領漲股突破 <small class="muted">只觀察，不影響網頁推薦；從 ${bk.start} 收盤後開始</small></h4>
       <div class="panel"><p>${isNum(bk.total) ? `累計 <b>${pct(bk.total)}</b>（${bk.from} 起，${bk.days} 個交易日），最大回撤 ${pct(bk.mdd)}，同期 0050 ${pct(bk.etf)}` : "還沒開始計算成績。"}</p>
         <p>${bk.asof} 收盤出現的訊號：${bk.signals.map(nm).join("、") || "沒有"}</p>
         <p class="hint"><b>進場</b>：收盤創 60 日新高、量是前 20 日均量 1.5 倍以上、近 60 日漲幅前 10%、法人 3 日買超、營收年增。<b>出場</b>：週級別轉空或跌破季線。每天收盤檢查，隔天開盤買賣，資金分配和大盤濾網與網頁推薦相同。<br>
-          規則在 2026-12-23 固定，不用每天更新，漏掉的日子會自動用每日資料補算。<br>
-          <b>先不要照著買</b>：${LT ? `長期檢驗（${ym(LT.periods.all.from)} 起）報酬 ${pct(LT.periods.all.bk_day.total, 0)}，高於 0050 的 ${pct(LT.periods.all.etf.total, 0)}，但中途最多跌過 ${pct(LT.periods.all.bk_day.mdd, 0)}（0050 ${pct(LT.periods.all.etf.mdd, 0)}），買賣各多 ${fmt(LT.slip, 1)}% 滑價時報酬只剩 ${pct(LT.periods.all.bk_day.slip.total, 0)}。` : ""}多賺的部分還不能排除是運氣。</p></div>
-      ${bk.holdings.length ? holdTable(bk.holdings) : ""}` : "";
+          規則在 2026-12-23 固定，不用每天更新，漏掉的日子會自動用每日資料補算。${wkly.length ? `<br>
+          <b>兩種每週版</b>（2026-12-30 固定）：進場條件相同，但只在每週最後交易日檢查，還在季線上就續抱，買賣金額約是每天檢查的三分之一；其中一種再要求月營收至少是近 12 個月最高的 90%。` : ""}<br>
+          <b>先不要照著買</b>：${LT ? `長期檢驗（${ym(LT.periods.all.from)} 起）報酬 ${pct(LT.periods.all.bk_day.total, 0)}，高於 0050 的 ${pct(LT.periods.all.etf.total, 0)}，但中途最多跌過 ${pct(LT.periods.all.bk_day.mdd, 0)}（0050 ${pct(LT.periods.all.etf.mdd, 0)}），買賣各多 ${fmt(LT.slip, 1)}% 滑價時報酬只剩 ${pct(LT.periods.all.bk_day.slip.total, 0)}。` : ""}多賺的部分還不能排除是運氣。${LA && LA.b90_split ? `
+          兩種每週版是看過全部資料後才挑的，成績更偏樂觀：加營收條件的版本 2024/3 之後，每週最後交易日換股計入滑價是 ${pct(LS.b90_fri.slip.total, 0)}，0050 是 ${pct(LS.etf.total, 0)}，最大回撤卻有 ${pct(LS.b90_fri.slip.mdd, 0)}。` : ""}</p>
+        ${wkly.length ? `<div class="table-wrap"><table><thead><tr><th class="nosort l" rowspan="2">版本</th><th class="nosort" colspan="4">實盤追蹤</th><th class="nosort" colspan="2">${LA ? `長期檢驗（${ym(LA.from)} 起，計入滑價）` : "長期檢驗"}</th><th class="nosort l" rowspan="2">${bk.asof} 收盤的訊號</th></tr>
+          <tr><th class="nosort">起算</th><th class="nosort">累計</th><th class="nosort">最大回撤</th><th class="nosort">同期 0050</th><th class="nosort">總報酬</th><th class="nosort">最大回撤</th></tr></thead>
+          <tbody>${bkRow("每天檢查（原版）", bk, LA && LA.bk_day)}${wkly.map((x) => bkRow(x.name, x, LA && LA[x.k + "_fri"])).join("")}</tbody></table></div>
+        <p class="hint">長期檢驗的每週版用每週最後交易日換股，和這裡的追蹤相同。</p>` : ""}</div>
+      ${bk.holdings.length ? `<h4 class="bt-h">突破（每天檢查）目前持股</h4>${holdTable(bk.holdings)}` : ""}
+      ${wkly.filter((x) => x.holdings.length).map((x) => `<h4 class="bt-h">突破（${x.name}）目前持股</h4>${holdTable(x.holdings)}`).join("")}` : "";
     el.innerHTML = `<div class="panel"><h3>📒 實盤追蹤 <small>從 ${t.started} 開始，每次更新自動記下當時的推薦，之後不再修改</small></h3>
       ${has ? `<div class="mk-grid"><div class="mk-main"><div class="muted">網頁推薦（${t.from} 起，${t.days} 個交易日）</div><div class="big">${pct(t.total)}</div><div>最大回撤 ${pct(t.mdd)}</div></div>
         <div><div class="muted">對照組：只用官方產業</div><div class="big">${pct(of.total)}</div><div>最大回撤 ${pct(of.mdd)}</div></div>
@@ -1168,8 +1273,8 @@
       ${bi.holdings && bi.holdings.length ? `<h4 class="bt-h">每兩週換股帳戶目前持股 <small class="muted">${bi.asof} 收盤</small></h4>${holdTable(bi.holdings)}` : ""}
       ${t.holdings.length ? `<h4 class="bt-h">追蹤帳戶目前持股 <small class="muted">${t.asof} 收盤</small></h4>${holdTable(t.holdings)}` : ""}
       ${bkHtml}
-      ${t.weeks.length ? `<h4 class="bt-h">每週紀錄</h4><div class="table-wrap"><table><thead><tr><th class="nosort l">換股決定日</th><th class="nosort">記錄時間</th><th class="nosort">大盤</th><th class="nosort">網頁推薦累計</th><th class="nosort">每兩週累計</th><th class="nosort">對照組累計</th><th class="nosort">突破累計</th><th class="nosort">0050 累計</th><th class="nosort l">當時推薦前 ${t.port_n} 名</th></tr></thead>
-        <tbody>${[...t.weeks].reverse().map((w) => `<tr><td class="l">${w.date}</td><td>${w.at || '<span class="muted">漏記</span>'}</td><td>${w.bear ? "空頭" : "多頭"}</td><td>${pct(w.nav)}</td><td>${pct((biWeek[w.date] || {}).nav)}</td><td>${pct((ofWeek[w.date] || {}).nav)}</td><td>${pct((bkWeek[w.date] || {}).nav)}</td><td>${pct(w.etf)}</td><td class="l wrap">${w.picks.map(nm).join("、") || "–"}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      ${t.weeks.length ? `<h4 class="bt-h">每週紀錄</h4><div class="table-wrap"><table><thead><tr><th class="nosort l">換股決定日</th><th class="nosort">記錄時間</th><th class="nosort">大盤</th><th class="nosort">網頁推薦累計</th><th class="nosort">每兩週累計</th><th class="nosort">對照組累計</th><th class="nosort">突破累計</th>${wkly.map((x) => `<th class="nosort">${{ bw: "突破每週版累計", b90: "突破每週版＋營收 90% 累計" }[x.k]}</th>`).join("")}<th class="nosort">0050 累計</th><th class="nosort l">當時推薦前 ${t.port_n} 名</th></tr></thead>
+        <tbody>${[...t.weeks].reverse().map((w) => `<tr><td class="l">${w.date}</td><td>${w.at || '<span class="muted">漏記</span>'}</td><td>${w.bear ? "空頭" : "多頭"}</td><td>${pct(w.nav)}</td><td>${pct((biWeek[w.date] || {}).nav)}</td><td>${pct((ofWeek[w.date] || {}).nav)}</td><td>${pct((bkWeek[w.date] || {}).nav)}</td>${wkly.map((x) => `<td>${pct((wkWeek[x.k][w.date] || {}).nav)}</td>`).join("")}<td>${pct(w.etf)}</td><td class="l wrap">${w.picks.map(nm).join("、") || "–"}</td></tr>`).join("")}</tbody></table></div>` : ""}
       <h4 class="bt-h">最近一次記錄 <small class="muted">資料日 ${t.latest.date}，記錄於 ${t.latest.at}</small></h4>
       <div class="panel">${t.latest.picks.map((x, i) => `${i + 1}. ${nm(x[0])}`).join("　") || "當天沒有符合條件的股票"}
         ${t.latest.official ? `<p class="hint">對照組：${t.latest.official.map((x, i) => `${i + 1}. ${nm(x[0])}`).join("　") || "沒有符合條件的股票"}</p>` : ""}</div>`;
@@ -1191,9 +1296,11 @@
     <p>規則依歷史資料的因子拆解訂定，並用 3 年資料分兩段比較（近 1 年與之前約 2 年；兩段都參與過挑選，不算真正的樣本外）：
       族群熱度、法人買超、<b>投信 3 日買超（排序優先）</b>、<b>營收年增 &gt; 0</b>、週／月多方、站上季線，在兩段期間都有幫助；KD、RSI&gt;60、接近 52 週新高只在其中一段有效，不納入；日級別剛翻日出只在近 1 年有效；
       RSI 40~60、MACD 縮腳、布林中軌附近沒有幫助甚至較差，因此不列入。</p>
-    <p><b>營收接近一年新高</b>（2026-12-29 新增）：用 2019 年至今的資料試了一百多種改法，只有這一條在五段期間、五種換股日都比原本好，換不同門檻也一樣；
-      沒被推薦的股票也看得到同樣現象。但只看 2024/3 之後，每週最後交易日換股的成績反而變差（+139% → +100%），其他四種換股日才是變好；
-      而且它是看過全部資料後才選的，成績偏樂觀，有沒有用要看之後的實盤追蹤。</p>
+    <p><b>營收接近一年新高</b>（2026-12-29 新增）：沒被推薦的股票也看得到「營收愈接近新高、之後表現愈好」的現象，所以加入。但 2026-12-30 修正回測資料後，幫助比當初算的小：
+      2019 年至今加計滑價、分五天換股是 +317% → +370%，只看 2024/3 之後反而是 +93% → +70%。
+      它是看過全部資料後才選的，有沒有用要看之後的實盤追蹤。</p>
+    <p><b>同分時的順序</b>：先看營收接近近一年新高的程度，再看法人 3 日買超佔成交金額的比例（2026-12-30 以前是代號小的優先）。這是為了公平，不是為了提高報酬：
+      和隨機排序比，成績沒有比較好。同分很常見，隨機換順序就能讓每週五換股的成績在 +409%～+607% 之間變動，所以<b>報酬數字看個大概就好</b>。</p>
     <p><b>持有規則</b>：買進後每週最後一個交易日收盤檢查，還在季線上就續抱，跌破就在下個交易日開盤賣出。平日不用動作。每週全部換成新名單的成本太高，較早期間會由賺轉賠。
       </p>
     <p><b>長期檢驗</b>：用 2019 年至今的資料檢查，含已下市股票，只用官方產業分類。
@@ -1204,7 +1311,9 @@
     <p>以 0050 是否站上 200 日均線判斷長期趨勢。用 1999 年至今的大盤檢驗，「跌破就空手」能把最大回撤減少一半左右，但不會多賺，長期多頭時還會少賺很多。
       詳細數字在大盤趨勢區塊的「長期檢驗」。這是核心部位的參考，個股推薦適合作為小比例的衛星部位。</p>
     <h4>💼 我的持股</h4>
-    <p><b>換股頻率</b>可以選每週或每兩週。每兩週是隔週才照規則檢查一次，中間那週不買也不賣，跌破季線也等到換股日再處理。2019 年至今兩種報酬差不多，每兩週的買賣較少、回撤略小；三週、四週都較差，所以沒有提供。不要看哪邊漂亮就換來換去，那樣兩種規則都不算。</p>
+    <p><b>0050／正2 試算</b>：每月最後一個交易日收盤檢查一次。0050 站上 200 日線，核心部位放七成 0050、三成正2（比例可調）；跌破就把正2 全部換回 0050，不留現金。
+      平常放著不調整，每年 12 月那次檢查再調回比例。過去能贏過 0050 是因為多承擔風險，跌的時候也會比較深。</p>
+    <p><b>換股頻率</b>可以選每週或每兩週。每兩週是隔週才照規則檢查一次，中間那週不買也不賣，跌破季線也等到換股日再處理。好處是少操作一半、買賣少一到兩成，回測看不出哪一種賺得比較多：每兩週只要起點錯開一週，成績就差很多（見推薦頁的長期檢驗）。不要看哪邊漂亮就換來換去，那樣兩種規則都不算。</p>
     <p>填入可用現金和持股，會依同一套規則算出這次要賣哪些、買哪些、各買幾股。資料只存在這台電腦的瀏覽器，清除瀏覽資料會一併刪除，請偶爾按「匯出備份」。
       持股遇到除權息、股票分割或減資時，頁面會列出建議的股數和金額，按確認後才會更新。</p>
     <h4>📒 實盤追蹤</h4>

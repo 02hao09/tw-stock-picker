@@ -66,8 +66,8 @@
         <button id="p-reset" class="ghost">恢復預設</button>
       </div>
       <p class="hint">固定條件：日級別 3 根內翻日出，或週級別多方（至少一項）。
-        分數 = <b>投信 3 日買超 30（優先）</b> + 日出 10 + 週多方 10 + 法人買超 8 + 投信剛開始買 8 + 族群熱度×0.1 + 新聞偏多 5 + 營收連 3 月年增 5。
-        營收年增 &gt; 0 和「月營收接近一年最高」經回測驗證有效，建議保持預設。
+        分數 = <b>投信 3 日買超 30（優先）</b> + 日出 10 + 週多方 10 + 法人買超 8 + 投信剛開始買 8 + 族群熱度×0.1 + 新聞偏多 5 + 營收連 3 月年增 5。同分時，營收較接近一年新高的優先，再看法人買超佔成交金額的比例。
+        營收年增 &gt; 0 和「月營收接近一年最高」是預設條件，回測和實盤追蹤都以預設值計算。
         RSI／MACD／布林在回測中沒有幫助（RSI 40~60 甚至較差），已不列入推薦，僅供篩選頁參考。<br>
         <b>持有規則（重要）</b>：買進後每週最後一個交易日收盤檢查，<b>還在季線上就續抱，跌破才賣</b>，不要每週換成新名單；
         回測顯示每週全部換股的手續費與證交稅會吃掉所有獲利。表格與自選股的「續抱」欄位即依此規則判斷。<br>
@@ -101,6 +101,16 @@
 
   <!-- 我的持股 -->
   <section id="tab-hold" class="tab">
+    <div class="panel">
+      <h3>🧭 0050／正2 試算 <small>核心部位，每月最後一個交易日檢查一次；和下面的選股資金分開算</small></h3>
+      <div class="form-grid">
+        <label>0050 <input type="number" id="c-etf" min="0" step="1" style="width:100px"> 股</label>
+        <label title="元大台灣50正2">正2（00631L） <input type="number" id="c-lev" min="0" step="1" style="width:100px"> 股</label>
+        <label title="準備投入 0050／正2 的現金，不含下面選股用的現金">核心現金 <input type="number" id="c-cash" min="0" style="width:120px"> 元</label>
+        <label title="0050 站上 200 日線時，正2 佔核心部位的比例；其餘是 0050">正2 比例 <input type="number" id="c-w" min="0" max="50" step="5" style="width:64px"> %</label>
+      </div>
+      <div id="core-body"></div>
+    </div>
     <div id="hold-body"></div>
     <div class="panel">
       <h3>現金與持股 <small>只存在這台電腦的瀏覽器，不會上傳</small></h3>

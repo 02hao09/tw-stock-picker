@@ -85,6 +85,21 @@ def next_sessions(last, n=10):
     return out
 
 
+def month_last(d):
+    """d 所在月份的最後一個交易日（依日曆）。"""
+    d = date(d.year + d.month // 12, d.month % 12 + 1, 1) - timedelta(days=1)
+    while closed(d):
+        d -= timedelta(days=1)
+    return d
+
+
+def month_check(last):
+    """0050／正2 每月檢查一次：最後一筆資料日之後，下一個檢查日（該月最後一個交易日）。"""
+    if not month_done(last):
+        return month_last(last)
+    return month_last(date(last.year + last.month // 12, last.month % 12 + 1, 1))
+
+
 def month_done(last):
     d = date(last.year, last.month, last.day) + timedelta(days=1)
     while d.month == last.month:

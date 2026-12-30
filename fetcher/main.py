@@ -19,6 +19,7 @@ import exdiv
 import fundamentals
 import longtest
 import holidays
+import lev
 import news as news_mod
 import track
 from common import CHIP_DAYS, CONFIG_DIR, HISTORY_YEARS, OUT_DIR, RAW_DIR, log, read_json, weekdays_back, write_js, write_json, write_text
@@ -37,7 +38,7 @@ def main():
         holidays.refresh()   # 抓行情時要用來判斷休市日
         log("同步行情、法人、除權息、基本面與新聞…（第一次執行會比較久）")
         jobs = {k: pool.submit(fn) for k, fn in (("exdiv", exdiv.refresh), ("revenue", fundamentals.fetch_revenue),
-                                                 ("epsm", fundamentals.fetch_eps_margin), ("news", news_mod.fetch_news))}
+                                                 ("epsm", fundamentals.fetch_eps_margin), ("news", news_mod.fetch_news), ("lev", lev.refresh))}
     universe_job = pool.submit(load_universe, refresh=not args.skip_fetch)
     concepts = read_json(os.path.join(CONFIG_DIR, "concepts.json"), {})
 
@@ -93,7 +94,11 @@ def main():
     log("回測中…")
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["longtest"] = longtest.load()   # 事先算好的 2019 年至今檢驗結果，這裡只讀取
-    result["market"] = analyze.market_status(P)
+    if not args.skip_fetch:
+        jobs["lev"].result()
+    result["market"] = analyze.market_status(P, lev.load(ex))
+    if result["market"]:
+        result["market"]["splits"] = lev.splits(ex, (last_date - pd.Timedelta(days=400)).isoformat())
     result["markettest"] = read_json(os.path.join(CONFIG_DIR, "markettest.json"))   # 同上，由 markettest.py 產生
     result["track"] = track.run(result, P, C)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")

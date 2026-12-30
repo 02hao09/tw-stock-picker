@@ -14,6 +14,11 @@
   - 用 2019/4 起的資料試了一百多種改法，只有這一條在五段期間、五種換股日都比原規則好，門檻 60～100% 都有改善；
     沒被推薦的股票也有同樣現象。門檻選寬鬆的 80%，不選分數最高的 95%（可選的股票太少）
   - 本益比、淨值比、殖利率、融資融券、低波動、接近 52 週新高、限制每族群檔數，加上去都沒有穩定幫助，不納入
+2026-12-30 修正算法（選股條件與門檻不變）：
+  - 網頁、實盤、回測都用未四捨五入的數字判斷；成員不足 3 檔的族群不參與熱度排名
+  - 分數相同時不再是代號小的優先，改看營收接近新高的程度，再看法人買超佔成交金額的比例（rank_picks）。
+    這個順序是先決定才回測的，不是挑成績好的
+  - 同時修正回測資料後，上面 rev_hi 的幫助變小：2019/4 起加計滑價、分五天換股 +317% → +370%，2024/3 之後反而 +93% → +70%
 """
 import numpy as np
 
@@ -35,7 +40,7 @@ DEFAULTS = {
 def pct_rank(x):
     """0~100 百分位；NaN 視為最低。"""
     x = np.where(np.isnan(x), -np.inf, x)
-    order = x.argsort().argsort()
+    order = x.argsort(kind="stable").argsort()   # 同值時照原順序，與 JS 的穩定排序一致
     return order / max(len(x) - 1, 1) * 100
 
 
@@ -56,13 +61,21 @@ def group_stats(ret3, amt3, base3, inst3, M):
 def group_heat(ret3, amt3, base3, inst3, M, p):
     cnt, g_ret, g_up, g_vol, g_inst = group_stats(ret3, amt3, base3, inst3, M)
     wsum = p["w_inst"] + p["w_ret"] + p["w_vol"] + p["w_up"] or 1
-    heat = (pct_rank(g_inst) * p["w_inst"] + pct_rank(g_ret) * p["w_ret"]
-            + pct_rank(g_vol) * p["w_vol"] + pct_rank(g_up) * p["w_up"]) / wsum
-    heat = np.where(cnt >= 3, heat, -1)
+    real = cnt >= 3   # 與網頁相同：成員不足 3 檔的族群不參與排名
+    heat = np.full(len(cnt), -1.0)
+    heat[real] = (pct_rank(g_inst[real]) * p["w_inst"] + pct_rank(g_ret[real]) * p["w_ret"]
+                  + pct_rank(g_vol[real]) * p["w_vol"] + pct_rank(g_up[real]) * p["w_up"]) / wsum
     return heat, g_ret
 
 
 TRUST_BONUS = 30
+
+
+def rank_picks(score, rev_hi, inst_ratio):
+    """推薦排序：分數高的優先；同分時看營收接近近一年新高的程度，再看法人 3 日買超佔成交金額的比例。
+
+    分數取到小數 6 位再比，避免加總順序不同造成的極小誤差被當成高低。全部相同才照原順序（代號）。"""
+    return np.lexsort((-np.nan_to_num(inst_ratio), -np.nan_to_num(rev_hi, nan=-1), -np.round(score, 6)))
 
 # 資金流出頁：族群帶動推薦的反向版（同 assets/app.js 的 computeOutflow / outflowStocks），權重沿用族群熱度
 OUTFLOW = {"groups": 5}
@@ -94,7 +107,7 @@ def outflow_cross_section(x, M, p):
 def recommend_cross_section(x, M, p):
     """回傳被推薦個股的欄位索引（依分數排序）。x 為各欄位的 numpy 陣列。"""
     heat, g_ret = group_heat(x["ret3"], x["amt3"], x["base3"], x["inst3"], M, p)
-    top = np.argsort(-heat)[: p["top_groups"]]
+    top = np.argsort(-heat, kind="stable")[: p["top_groups"]]
     top = top[heat[top] >= 0]
     if len(top) == 0:
         return np.array([], dtype=int)
@@ -137,5 +150,7 @@ def recommend_cross_section(x, M, p):
     if "rev_streak" in x:
         score = score + (np.nan_to_num(x["rev_streak"]) >= 3) * 5
     idx = np.nonzero(ok)[0]
-    idx = idx[np.argsort(-score[idx], kind="stable")]
-    return idx[: p["top_n"]]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ratio = x["inst3"][idx] / x["amt3"][idx]
+    hi = x["rev_hi"][idx] if "rev_hi" in x else np.zeros(len(idx))
+    return idx[rank_picks(score[idx], hi, ratio)][: p["top_n"]]

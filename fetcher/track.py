@@ -22,9 +22,9 @@ import breakout
 import indicators as ind
 from common import CONFIG_DIR, RAW_DIR, ROOT, ensure_dir, log
 from holidays import biweek_on, week_done
-from strategy import DEFAULTS, TRUST_BONUS
+from strategy import DEFAULTS, TRUST_BONUS, rank_picks
 
-DATA_VERSION = "exdiv1"   # 計算指標用的資料處理方式有變時更新（exdiv1：K 線還原除權息）
+DATA_VERSION = "full1"   # 計算指標用的資料處理方式有變時更新（exdiv1：K 線還原除權息；full1：用未四捨五入的數字判斷）
 PATH = os.path.join(ROOT, "track", "picks.jsonl")
 
 
@@ -61,16 +61,18 @@ def live_picks(result, p=DEFAULTS):
         score = (t_sun * 10 + t_week * 10 + 8 + (1 <= (s.get("t_streak") or 0) <= 3) * 8 + lead_heat * 0.1
                  + ((s.get("news_score") or 0) > 0) * 5 + ((s.get("rev_yoy_streak") or 0) >= 3) * 5
                  + ((s.get("t3_amt") or 0) > 0) * TRUST_BONUS)
-        out.append((s["code"], float(score)))
-    out.sort(key=lambda x: -x[1])
-    return out[: p["top_n"]]
+        out.append((s["code"], float(score), s.get("rev_hi") or 0, s["i3_amt"] / s["amt3"] if s["amt3"] else 0))
+    if not out:
+        return []
+    order = rank_picks(*(np.array([x[i] for x in out], dtype=float) for i in (1, 2, 3)))
+    return [out[i][:2] for i in order[: p["top_n"]]]
 
 
 def rule_id():
     """選股規則指紋：規則、參數或自訂族群有變動時會改變，用來標示「規則變更」。"""
     with open(os.path.join(CONFIG_DIR, "concepts.json"), encoding="utf-8") as fh:
         concepts = json.load(fh)
-    src = json.dumps([DEFAULTS, TRUST_BONUS, concepts, DATA_VERSION], sort_keys=True, ensure_ascii=False) + inspect.getsource(live_picks)
+    src = json.dumps([DEFAULTS, TRUST_BONUS, concepts, DATA_VERSION], sort_keys=True, ensure_ascii=False) + inspect.getsource(live_picks) + inspect.getsource(rank_picks)
     return hashlib.sha1(src.encode()).hexdigest()[:8]
 
 
@@ -122,7 +124,7 @@ def evaluate(P, path=PATH, now=None, key="picks", every=1):
         return None
     acc = head["account"]
     n = acc["port_n"]
-    c, v = P["c"], P["v"]
+    c = P["c"]
     idx, codes = c.index, list(c.columns)
     Cl = c.values
     col = {x: i for i, x in enumerate(codes)}
@@ -152,7 +154,7 @@ def evaluate(P, path=PATH, now=None, key="picks", every=1):
     # 只看季線的出場規則在 2026-12-27 訂定，早於第一次成交（12/28 開盤）；之後再改的話，成績必須重新起算
     hold_ok = analyze.hold_ok(Cl, c.rolling(60).mean().values)
     with np.errstate(invalid="ignore"):
-        liquid = v.rolling(20).mean().values / 1000 >= DEFAULTS["min_vol"]
+        liquid = analyze.avg_lots(P).values >= DEFAULTS["min_vol"]
     out.update(_replay(P, acc, first, rb, picks, hold_ok, liquid))
     for w, k in zip(out["weeks"], rb):
         s = ok.get(k)
@@ -168,7 +170,8 @@ def _replay(P, acc, first, rb, picks, hold_ok, liquid):
     O, H, L, Cl = P["o"].values, P["h"].values, P["l"].values, c.values
     bear = analyze.market_bear(P, idx, acc["bear"] or "ma200")
     sim = analyze._sim_account(rb, first, list(range(first + 1, last + 1)), picks, O, H, L, Cl, hold_ok, liquid,
-                               n=n, fill=acc["fill"], bear=bear if acc["bear"] else None, bear_n=acc["bear_n"])
+                               n=n, fill=acc["fill"], bear=bear if acc["bear"] else None, bear_n=acc["bear_n"],
+                               traded=P["traded"].values, gone=P["gone"].values)
     nav, cur, entered = list(sim["nav"]), sim["cur"], sim["entered"]
     if nav and cur:   # 模擬以開盤價計值；最新一天補上「開盤→收盤」
         nav[-1] = sim["cash"] + sum(x * float(np.nan_to_num(Cl[last, j] / O[last, j], nan=1.0)) for j, x in sim["pos"].items())
@@ -190,18 +193,27 @@ def _replay(P, acc, first, rb, picks, hold_ok, liquid):
     return out
 
 
-def evaluate_breakout(P, C, rev_dir, start=breakout.START):
-    """突破策略（觀察用）：規則已凍結，直接用每日資料從 start 重播，每天檢查一次。"""
+def evaluate_breakout(P, C, rev_dir, start=breakout.START, weekly_start=breakout.WEEKLY_START, now=None):
+    """突破策略（觀察用）：規則已凍結，直接用每日資料從 start 重播。
+
+    原版每天檢查一次；out["weekly"] 是每週最後交易日才檢查的兩種版本（breakout.WEEKLY）。"""
     idx, codes = P["c"].index, list(P["c"].columns)
     last = len(idx) - 1
     sig, rs, hold_ok, liquid = breakout.signals(P, C, rev_dir)
-    names = lambda k: [codes[j] for j in breakout.picks_on(sig, rs, k)]
-    out = {"start": start, "asof": idx[-1].strftime("%Y-%m-%d"), "signals": names(last), "weeks": [], "holdings": []}
-    first = int(idx.searchsorted(pd.Timestamp(start)))
-    if first > last:
+
+    def play(start, sig, hold_ok, days):
+        picks = lambda k: breakout.picks_on(sig, rs, k)
+        out = {"start": start, "asof": idx[-1].strftime("%Y-%m-%d"), "signals": [codes[j] for j in picks(last)], "weeks": [], "holdings": []}
+        rb = [k for k in range(int(idx.searchsorted(pd.Timestamp(start))), last + 1) if days[k]]
+        if rb:
+            out.update(_replay(P, breakout.ACCOUNT, rb[0], rb, {k: picks(k) for k in rb}, hold_ok, liquid))
         return out
-    rb = list(range(first, last + 1))
-    out.update(_replay(P, breakout.ACCOUNT, first, rb, {k: breakout.picks_on(sig, rs, k) for k in rb}, hold_ok, liquid))
+
+    out = play(start, sig, hold_ok, np.ones(len(idx), bool))
+    wk = ind.period_keys(idx, "W").values
+    week_end = np.append(wk[1:] != wk[:-1], week_done(idx[-1], now))
+    sigs, hold = breakout.weekly_signals(P, sig, rev_dir)
+    out["weekly"] = {k: play(weekly_start, x, hold, week_end) for k, x in sigs.items()}
     return out
 
 
