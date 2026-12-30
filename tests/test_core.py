@@ -14,6 +14,7 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "fetcher"))
 import analyze  # noqa: E402
+import auto  # noqa: E402
 import breakout  # noqa: E402
 import common  # noqa: E402
 import daily  # noqa: E402
@@ -464,6 +465,49 @@ class Misc(unittest.TestCase):
         got = minute.parse({"chart": {"result": [{"timestamp": [t, t + 60, t + 127], "indicators": {"quote": [q]}}]}}, 5)
         self.assertEqual(got, [[t + 28800, 10.0, 12, 9, 11, 5.0]])   # 同一根 5 分 K 內的報價要合併
         self.assertIn(f"127.0.0.1:{minute.PORT}/min", text(os.path.join(ROOT, "assets", "app.js")))
+
+    def test_auto_task(self):
+        from xml.etree import ElementTree
+        x = ElementTree.fromstring(auto.task_xml(r"C:\a & b\pythonw.exe", r"C:\選股\auto.py", r"C:\選股").split("?>", 1)[1])
+        ns = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+        self.assertEqual(x.find(f".//{ns}Command").text, r"C:\a & b\pythonw.exe")
+        self.assertEqual(x.find(f".//{ns}Arguments").text, r'"C:\選股\auto.py" run')
+        self.assertEqual(x.find(f".//{ns}StartWhenAvailable").text, "true")   # 沒開機時，開機後補跑
+        self.assertEqual(len(x.find(f".//{ns}DaysOfWeek")), 5)
+
+    def test_auto_complete(self):
+        head = '{"meta":{"date":"2026-12-31","chip_date":"2026-12-31","chip_ok":true'
+        self.assertTrue(auto.complete(head, "2026-12-31"))
+        self.assertTrue(auto.complete(head, None))
+        self.assertFalse(auto.complete(head, "2027-01-04"))                        # 行情還停在前一天
+        self.assertFalse(auto.complete(head.replace("true", "false"), None))       # 法人資料還沒到
+        self.assertFalse(auto.complete("", None))
+        with mock.patch.object(holidays, "closed", lambda d: d == date(2027, 1, 1)):
+            self.assertEqual(auto.expected(datetime(2026, 12, 31, 20, 30)), "2026-12-31")
+            self.assertIsNone(auto.expected(datetime(2027, 1, 1, 20, 30)))
+            self.assertIsNone(auto.expected(datetime(2027, 1, 4, 8, 0)))           # 早上開機補跑，當天還沒開盤
+
+    def test_auto_retries_until_complete(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, waits, codes = os.path.join(d, "data.js"), [], [1, 0, 0]
+
+            def fake(*a, **kw):   # 第 1 次失敗、第 2 次法人沒到齊、第 3 次才完整
+                n = 3 - len(codes)
+                common.write_text(out, f'window.DATA={{"meta":{{"date":"2026-12-31","chip_ok":{"true" if n == 2 else "false"}')
+                return codes.pop(0)
+            with mock.patch.multiple(auto, DATA_DIR=d, OUT_DIR=d, LOG=os.path.join(d, "auto.log")), \
+                    mock.patch.object(auto, "expected", lambda now: "2026-12-31"), mock.patch.object(auto.subprocess, "call", fake):
+                self.assertEqual(auto.run(waits.append), 0)
+            self.assertEqual(waits, [auto.WAIT] * 2)
+            self.assertIn("完成", text(os.path.join(d, "auto.log")))
+
+    def test_update_lock_waits(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(common, "DATA_DIR", d), mock.patch.object(common.time, "sleep") as nap, mock.patch.object(common, "log") as log:
+            first, got = common.update_lock(), []
+            nap.side_effect = lambda s: first.close()   # 等待期間前一個更新結束
+            got.append(common.update_lock())
+            self.assertEqual((nap.call_count, log.call_count), (1, 1))
+            got[0].close()
 
     def test_defaults_match_page(self):
         js = text(os.path.join(ROOT, "assets", "app.js"))

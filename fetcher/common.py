@@ -78,6 +78,29 @@ def ensure_dir(path):
     return path
 
 
+def update_lock():
+    """同一時間只讓一個更新執行：自動更新和 update.bat 撞在一起時，後來的等前一個結束。
+
+    回傳的檔案物件要留著，程式結束（或當掉）時系統會自動解鎖。"""
+    f = open(os.path.join(ensure_dir(DATA_DIR), "update.lock"), "a+b")
+    told = False
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if not told:
+                log("另一個更新正在執行，等它結束再開始…")
+                told = True
+            time.sleep(1)
+
+
 def read_json(path, default=None):
     if not os.path.exists(path):
         return default

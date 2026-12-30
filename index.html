@@ -27,6 +27,7 @@
 <main>
   <!-- 族群 -->
   <section id="tab-groups" class="tab active">
+    <div class="panel today" id="today"></div>
     <div class="panel" id="market"></div>
     <div class="panel">
       <h3>族群熱度權重 <small>（近 3 個交易日，依各項在所有族群中的百分位加權）</small></h3>
@@ -102,7 +103,16 @@
   <!-- 我的持股 -->
   <section id="tab-hold" class="tab">
     <div class="panel">
-      <h3>🧭 0050／正2 試算 <small>核心部位，每月最後一個交易日檢查一次；和下面的選股資金分開算</small></h3>
+      <h3>💰 總資金 <small>填一個總數，自動分成 0050／正2 和選股兩份</small></h3>
+      <div class="form-grid">
+        <label title="包含手上的 0050、正2、股票和現金">總資金 <input type="number" id="t-all" min="0" placeholder="例如 1000000" style="width:130px"> 元</label>
+        <label title="其餘放 0050／正2。選股建議最多兩成">其中選股 <input type="number" id="t-sat" min="0" max="100" step="5" style="width:64px"> %</label>
+        <button id="t-go" class="ghost">分配</button>
+      </div>
+      <div id="total-body"></div>
+    </div>
+    <div class="panel">
+      <h3>🧭 0050／正2 試算 <small>核心部位，每月最後一個交易日檢查一次</small></h3>
       <div class="form-grid">
         <label>0050 <input type="number" id="c-etf" min="0" step="1" style="width:100px"> 股</label>
         <label title="元大台灣50正2">正2（00631L） <input type="number" id="c-lev" min="0" step="1" style="width:100px"> 股</label>
@@ -130,7 +140,7 @@
         <label><input type="checkbox" id="h-deduct"> 從可用現金扣除</label>
         <button id="h-add" class="ghost">加入</button>
       </div>
-      <p id="h-msg" class="hint">原本就有的持股不用勾「從可用現金扣除」；新買進的才勾。</p>
+      <p id="h-msg" class="hint">這裡用來加入原本就有的股票，不用勾「從可用現金扣除」。照換股清單買賣的，用上面的「記錄成交」比較快。</p>
     </div>
   </section>
 

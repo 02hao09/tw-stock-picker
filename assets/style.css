@@ -117,4 +117,17 @@ td.wrap { white-space: normal; min-width: 320px; }
 .bt-old summary { cursor: pointer; padding: 6px 0; font-weight: 700; }
 #notice { padding: 0 20px; }
 .ev input, .sellbox input { width: 96px; }
+div.ev { margin: 8px 0; }
+/* 今天要做什麼、記錄成交 */
+.today { border-left: 4px solid var(--accent); }
+.today .big { font-size: 20px; font-weight: 700; }
+.ok-note { margin: 8px 0; padding: 8px 12px; border: 1px solid #2f7d4f; background: rgba(34,197,94,.12); border-radius: 6px; color: #8fe0ae; }
+.warn-txt { color: #f5c46b; margin: 6px 0; }
+.warn-txt:empty { display: none; }
+#rec-panel .table-wrap { margin: 10px 0; }
+.table-wrap.fit { width: fit-content; max-width: 100%; }
+table.rec td.l { white-space: normal; }
+table.rec input[type=number] { width: 96px; }
+@media (max-width: 600px) { table.rec th, table.rec td { padding: 7px 5px; } table.rec input[type=number] { width: 76px; padding: 4px; } }
+button.main { border-color: var(--accent); color: var(--accent); }
 .sellbox { white-space: nowrap; }

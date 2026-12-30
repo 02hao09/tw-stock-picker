@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 
 import analyze
+import auto
 import daily
 import exdiv
 import fundamentals
@@ -22,7 +23,7 @@ import holidays
 import lev
 import news as news_mod
 import track
-from common import CHIP_DAYS, CONFIG_DIR, HISTORY_YEARS, OUT_DIR, RAW_DIR, log, read_json, weekdays_back, write_js, write_json, write_text
+from common import CHIP_DAYS, CONFIG_DIR, HISTORY_YEARS, OUT_DIR, RAW_DIR, log, read_json, update_lock, weekdays_back, write_js, write_json, write_text
 from universe import load_universe
 
 
@@ -30,6 +31,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-fetch", action="store_true")
     args = ap.parse_args()
+    lock = update_lock()  # noqa: F841  執行期間要一直拿著
     t0 = time.time()
 
     # 不同網站同時抓；同一網站的間隔由 common.http_get 統一控制，不會因此變密集
@@ -90,7 +92,9 @@ def main():
             s["disp"] = disp[s["code"]]
     result["meta"]["disp_ok"] = disp is not None
     # 近 400 天的除權息與股數變動，網頁「我的持股」提醒用
-    result["events"] = exdiv.events((last_date - pd.Timedelta(days=400)).isoformat(), last_date.isoformat(), {s["code"] for s in result["stocks"]})
+    events = exdiv.events((last_date - pd.Timedelta(days=400)).isoformat(), last_date.isoformat(), {s["code"] for s in result["stocks"]} | {"0050"})
+    etf_div = [[d, cash] for d, kind, cash, _ in events.pop("0050", []) if kind == "息" and cash]
+    result["events"] = events
     log("回測中…")
     result["backtest"] = analyze.backtest_both(P, C, universe, concepts, rev_dir=os.path.join(RAW_DIR, "revenue"))
     result["longtest"] = longtest.load()   # 事先算好的 2019 年至今檢驗結果，這裡只讀取
@@ -99,9 +103,11 @@ def main():
     result["market"] = analyze.market_status(P, lev.load(ex))
     if result["market"]:
         result["market"]["splits"] = lev.splits(ex, (last_date - pd.Timedelta(days=400)).isoformat())
+        result["market"]["divs"] = etf_div   # 0050 的配息：[除息日, 每股現金]；正2 不配息
     result["markettest"] = read_json(os.path.join(CONFIG_DIR, "markettest.json"))   # 同上，由 markettest.py 產生
     result["track"] = track.run(result, P, C)
     result["meta"]["generated"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
+    result["meta"]["auto"] = os.path.exists(auto.MARK)   # 有沒有開啟每天自動更新
     write_js(os.path.join(OUT_DIR, "data.js"), "DATA", result)
 
     log("輸出 K 線資料…")

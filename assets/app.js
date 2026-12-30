@@ -301,8 +301,17 @@
       const nd = rows.filter((r) => r.s.disp).length;
       if (nd) bm.innerHTML += `<div class="rec-bear">⚠ 下表有 <b>${nd} 檔正在處置</b>：隔幾分鐘才撮合一次，而且可能要先付全額款項，不一定買得到開盤價。回測和實盤追蹤沒有考慮這一點。</div>`;
       else if (D.meta.disp_ok === false) bm.innerHTML += '<div class="rec-bear">⚠ 這次沒抓到處置股名單，買進前請自行查詢。</div>';
+      if (D.meta.chip_ok) bm.innerHTML += indWarn(rows.slice(0, mk && !mk.above ? N_BEAR : N_MAX).map((r) => r.s), "排名最前面的");
     }
     renderBacktest();
+  }
+
+  // 同產業太集中只提醒，不改名單：回測看不出限制同產業檔數有穩定幫助
+  function indWarn(list, what) {
+    const by = {};
+    list.forEach((s) => { if (s && s.industry) by[s.industry] = (by[s.industry] || 0) + 1; });
+    const [ind, n] = Object.entries(by).sort((a, b) => b[1] - a[1])[0] || ["", 0];
+    return n >= 3 && n / list.length >= 0.4 ? `<div class="rec-bear">⚠ ${what} ${list.length} 檔裡有 <b>${n} 檔是${esc(ind)}</b>，容易一起漲跌。名單照規則不變；要不要少買幾檔，請自行決定。</div>` : "";
   }
 
   const ym = (d) => d.slice(0, 7).replace("-", "/");
@@ -310,6 +319,19 @@
   const LT = D.longtest || null;
   const LT_PER = ["new", "seen", "all"], LT_NAME = { new: "前 5 年", seen: "2024/3 之後", all: "全部" };
   const ltLine = [["etf", "#3987e5", "0050"], ["base_split", "#199e70", "網頁推薦規則"], ["bk_day", "#c98500", "領漲股突破"]];
+  // 預設只列 0050 和目前選的換股頻率，都用加計滑價的數字
+  function longSimple() {
+    if (!LT) return "";
+    const A = LT.periods.all, N = LT.periods.seen, k = H.every === 2 ? "bi_fri" : "base_fri";
+    if (!A[k] || !A[k].slip) return "";
+    const row = (name, a, n) => `<tr><td class="l">${name}</td><td>${fmt(100 + a.total, 0)} 萬</td><td>${pct(a.total, 0)}</td><td>${pct(a.mdd, 0)}</td><td>${pct(n.total, 0)}</td></tr>`;
+    const lose = [[A[k].slip, A.etf], [N[k].slip, N.etf]].filter(([x, e]) => x.total <= e.total).length;
+    return `<h3>這套規則過去的成績 <small>${ym(A.from)}～${ym(A.to)}，已扣手續費、稅和滑價</small></h3>
+      ${LT.stale ? '<div class="rec-bear"><b>⚠ 選股規則在這次檢驗之後改過</b>，下面的數字已經不代表現在的規則。</div>' : ""}
+      <div class="table-wrap"><table><thead><tr><th class="nosort l">做法</th><th class="nosort">100 萬變成</th><th class="nosort">總報酬</th><th class="nosort">中途最多跌</th><th class="nosort">只看 ${ym(N.from)} 之後</th></tr></thead>
+        <tbody>${row("一直抱 0050", A.etf, N.etf)}${row(`照這頁選股，${H.every === 2 ? "每兩週" : "每週"}換股`, A[k].slip, N[k].slip)}</tbody></table></div>
+      <p>${lose === 2 ? "<b>選股沒有贏過 0050。</b>" : lose ? "<b>有時贏、有時輸，看不出能穩定贏過 0050。</b>" : "<b>過去贏過 0050，但還不能排除是運氣。</b>"}建議選股資金最多佔兩成，其餘放 0050／正2。</p>`;
+  }
   function longHtml() {
     if (!LT) return '<h3>長期檢驗</h3><p class="hint">找不到 config/longtest.json。</p>';
     const P = LT.periods, A = P.all, yrs = fmt((new Date(A.to) - new Date(A.from)) / 31557600000, 1), slip = `${fmt(LT.slip, 1)}%`;
@@ -374,15 +396,18 @@
   }
 
   let btRendered = false, btRedraw = null;
+  function showLong(el, more) {
+    el.innerHTML = `${longSimple()}<details class="bt-old" id="lt-more"${LT ? "" : " open"}><summary>看更多：每年報酬、曲線圖、其他做法的比較</summary>${more}</details>`;
+    btRedraw = drawLong;   // 圖表要展開後才量得到寬度
+    $("#lt-more").addEventListener("toggle", drawLong);
+  }
   function renderBacktest() {
     if (btRendered) return;   // 回測固定用預設值，參數調整時不需重畫
     btRendered = true;
     const bt = D.backtest;
     const el = $("#backtest");
     if (!bt || !bt.periods) {
-      el.innerHTML = longHtml();
-      btRedraw = drawLong;
-      drawLong();
+      showLong(el, longHtml());
       return;
     }
     const PN = { oos: "較早期間", is: "近一年（主要用來訂規則）" };
@@ -436,7 +461,7 @@
           <b>0050 跌破 200 日均線時上限改為 5 檔</b>：續抱的不用賣，但持股已有 5 檔就不買新的。開盤就漲停的買不到，改買排名下一檔。平日不用動作。</p>`;
     }
 
-    el.innerHTML = `${longHtml()}
+    showLong(el, `${longHtml()}
       ${holdHtml}
       <details class="bt-old"><summary>近 3 年回測細節：概念股族群的影響、不同出場方式的比較</summary>
       <p class="hint">兩段期間都參與過規則的挑選，股票也不含已下市的公司，成績偏樂觀，請以上面的長期檢驗為準。</p>
@@ -449,9 +474,7 @@
         只用官方產業分類時是 ${ap.map((q) => pct(bt.periods[q].official.trend.excess, 1)).join("／")}：比一般流動股好一點，但不足以贏過 0050。` : ""}
         <b>每週全部換股</b>的成本（每次來回 ${bt.cost}%）會吃掉大部分獲利，所以採用續抱。
         大盤濾網（0050 跌破 200 日線時上限 5 檔）能降低較早期間的回撤，但它是看過結果才選的，未必會重現。</p>
-      <p class="hint">${esc(bt.note)} 尚未出場的部位以最後收盤價計算。上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p></details>`;
-    btRedraw = drawLong;   // 圖表要在分頁顯示後才量得到寬度：切到推薦頁時再畫
-    drawLong();
+      <p class="hint">${esc(bt.note)} 尚未出場的部位以最後收盤價計算。上方調整的參數不會改變回測結果（回測固定用預設值，每次 update.bat 時重算）。</p></details>`);
   }
 
   // ---------------- 大盤趨勢 ----------------
@@ -876,9 +899,15 @@
   const LS_HOLD = "twpicker.hold.v1";
   const N_MAX = (D.backtest && D.backtest.port_n) || 10;
   const N_BEAR = (D.backtest && D.backtest.account_rule && D.backtest.account_rule.bear_n) ?? 5;
-  let H = Object.assign({ cash: 0, realized: 0, disc: 10, minfee: 20, every: 1, rows: [], due: [] }, JSON.parse(localStorage.getItem(LS_HOLD) || "{}"));
+  // sat＝選股佔總資金的比例、todo＝還沒記錄成交的換股清單、skip＝已決定不買賣的清單日期、backup＝上次匯出備份的日期
+  let H = Object.assign({ cash: 0, realized: 0, disc: 10, minfee: 20, every: 1, sat: 20, rows: [], due: [], todo: null, skip: "", backup: "" }, JSON.parse(localStorage.getItem(LS_HOLD) || "{}"));
+  const isDay = (d) => /^\d{4}-\d\d-\d\d$/.test(d);
+  const dayTxt = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}（${"日一二三四五六"[new Date(d).getUTCDay()]}）`;
   const CORE_W = 30;   // 正2 預設佔核心部位三成（同 fetcher/markettest.py 的 CORE）
-  const cleanCore = (x) => ({ etf: Math.floor(x.etf) || 0, lev: Math.floor(x.lev) || 0, cash: +x.cash || 0, w: x.w >= 0 && x.w <= 50 ? +x.w : CORE_W, at: String(x.at || "") });
+  const cleanCore = (x) => ({ etf: Math.floor(x.etf) || 0, lev: Math.floor(x.lev) || 0, cash: +x.cash || 0, w: x.w >= 0 && x.w <= 50 ? +x.w : CORE_W, at: isDay(x.at) ? x.at : "",
+    // due＝0050 還沒入帳的配息、paid＝已算過的除息日、todo＝還沒記錄的買賣、did＝已處理完的檢查日
+    due: (Array.isArray(x.due) ? x.due : []).filter((d) => d && isDay(d.date) && isNum(d.cash)).map((d) => ({ date: d.date, cash: d.cash })),
+    paid: (Array.isArray(x.paid) ? x.paid : []).filter(isDay), todo: x.todo || null, did: isDay(x.did) ? x.did : "" });
   H.core = cleanCore(H.core || {});
   const twToday = () => new Date(Date.now() + 288e5).toISOString().slice(0, 10);
   // 買進手續費（折數、每筆最低金額可在頁面設定）；賣出另加 0.3% 證交稅
@@ -903,22 +932,23 @@
   // 每筆持股：done＝處理過的事件、div＝已認列的現金股利與退還股款；H.due＝賣出或加碼時還沒入帳的股利
   const evKey = (e) => `${e[0]}|${e[1]}`;
   const evShares = (e) => e[2] === null || e[3] !== 1;   // 股數會變（或不確定會不會變）
-  function pendingEvents(r) {
+  function pendingEvents(r, day) {   // day：只看這天以前的（補記之前的成交時用）
     if (!r.date) return [];
     const out = [];
     for (const e of (D.events || {})[r.code] || []) {
+      if (day && e[0] > day) break;
       if (e[0] <= r.date || (r.done || []).includes(evKey(e))) continue;   // 除權息當天才買的沒有股利
       out.push(e);
       if (evShares(e)) break;   // 後面的股利要用調整後的股數算，先處理這一筆
     }
     return out;
   }
-  const blocked = (r) => pendingEvents(r).some(evShares);
+  const blocked = (r, day) => pendingEvents(r, day).some(evShares);
   const dueCash = (r) => (blocked(r) ? 0 : pendingEvents(r).reduce((a, e) => a + Math.floor(e[2] * r.shares), 0));
   const markDone = (r, e) => (r.done = [...(r.done || []), evKey(e)]);
   // 賣出、加碼前：把還沒入帳的股利依目前股數記成應收，之後股數改變也不會算錯
-  function settle(r) {
-    for (const e of pendingEvents(r)) {
+  function settle(r, day) {
+    for (const e of pendingEvents(r, day)) {
       const cash = Math.floor(e[2] * r.shares);
       H.due.push({ code: r.code, date: e[0], cash });
       r.div = (r.div || 0) + cash;
@@ -926,6 +956,24 @@
     }
   }
   const costOf = (r) => (r.shares > 0 ? r.shares * r.px + buyFee(r.shares * r.px) : 0);
+  function doSell(r, n, px, day) {
+    settle(r, day);
+    const got = n * px - sellFee(n * px), before = costOf(r), div = Math.round(((r.div || 0) * n) / r.shares);
+    r.shares -= n;
+    if (r.div) r.div -= div;
+    H.cash = Math.round(H.cash + got);
+    H.realized = Math.round(H.realized + got + div - (before - costOf(r)));
+    if (!r.shares) H.rows.splice(H.rows.indexOf(r), 1);
+  }
+  function doBuy(s, n, px, day, deduct) {   // 現金可能變成負的，由呼叫端處理
+    const same = H.rows.find((r) => r.code === s.code);
+    if (deduct) H.cash = Math.round(H.cash - n * px - buyFee(n * px));
+    if (same) {   // 同一檔加碼：合併成加權平均成本
+      settle(same, day);
+      same.px = Math.round(((same.px * same.shares + px * n) / (same.shares + n)) * 10000) / 10000;
+      same.shares += n;
+    } else H.rows.push({ code: s.code, px, shares: n, date: day });
+  }
 
   // 每兩週換股：換股週由 fetcher/holidays.py 的 BIWEEK 決定，和實盤追蹤相同
   const biOff = () => H.every === 2 && !!D.meta.biweek && !D.meta.biweek.on;
@@ -990,17 +1038,132 @@
       return { on, list, after: { ...after, cash: Math.round(cash) }, cost };
     };
     // 檢查日照結果做；過了檢查日才更新，而且上次的結果是跌破、手上還有正2 時，補做那一次的賣出
-    const late = !mo.done && !mo.above && c.lev > 0;
-    return { ...out, val, total, late, act: mo.done || late ? trades(mo.above, dec) : null, preview: mo.done ? null : trades(D.market.above, mo.next.slice(5, 7) === "12") };
+    const late = !mo.done && !mo.above && c.lev > 0, did = c.did === mo.date;
+    return { ...out, val, total, late, act: (mo.done || late) && !did ? trades(mo.above, dec) : null, preview: mo.done ? null : trades(D.market.above, mo.next.slice(5, 7) === "12") };
+  }
+
+  // 0050 配息：除息後先依當時的股數記成應收，使用者按「已入帳」才加進核心現金（正2 不配息）
+  function coreDivs(day) {
+    const c = H.core, mk = D.market;
+    if (!mk || !c.at || !c.etf) return;
+    for (const [d, per] of mk.divs || []) {
+      if (d <= c.at || (day && d > day) || c.paid.includes(d)) continue;
+      const k = (mk.splits || []).filter(([x, code]) => code === "0050" && x > c.at && x <= d).reduce((a, x) => a * x[2], 1);
+      c.due.push({ date: d, cash: Math.floor(per * Math.round(c.etf * k) + 1e-6) });
+      c.paid.push(d);
+    }
+  }
+
+  // ---- 待辦清單：要留到記錄成交為止。資料更新到隔天以後，用新資料算不出當時的清單 ----
+  function syncTodo() {
+    const before = JSON.stringify(H), date = D.meta.date, exec = (D.meta.sessions || [])[0] || "", c = H.core;
+    if (!c.todo) coreDivs();   // 還有買賣沒記錄時先不算配息：除息日可能在買賣之後，要等股數更新
+    if (!c.todo || c.todo.date === date) {
+      const p = corePlan(), a = p && !p.split.length && p.act;
+      c.todo = a && a.list.length ? { date, exec, check: p.mo.date, late: p.late, on: a.on, cost: Math.round(a.cost), list: a.list.map(({ side, k, n }) => ({ side, k, n, px: p.px[k] })) } : null;
+    }
+    if (!H.todo || H.todo.date === date) {
+      const pl = holdPlan(), ok = !D.meta.provisional.w && !pl.off && D.meta.chip_ok && H.skip !== date && !H.rows.some((r) => blocked(r));
+      const item = (side, s, n, bk) => ({ side, code: s.code, n, px: s.close, ...(bk ? { bk } : {}) });
+      H.todo = ok && (pl.sells.length || pl.buys.length) ? { date, exec, need: pl.buys.length, rows: [...pl.sells.map((r) => item("賣出", byCode[r.code], r.shares)), ...pl.buys.map((b) => item("買進", b.s, b.n)),
+        ...(pl.buys.length ? pl.backup.map((s) => item("買進", s, Math.max(1, Math.floor((pl.buys[0].n * pl.buys[0].s.close) / s.close)), true)) : [])] } : null;
+    } else if (!todoLeft()) H.todo = null;
+    if (JSON.stringify(H) !== before) saveHold();
+  }
+  // 清單裡還沒記錄的部分；old＝資料已經更新到清單之後的日期
+  function todoLeft() {
+    const t = H.todo;
+    if (!t) return null;
+    const held = new Set(H.rows.map((r) => r.code)), left = t.need - t.rows.filter((x) => x.side === "買進" && held.has(x.code)).length;
+    const sells = t.rows.filter((x) => x.side === "賣出" && held.has(x.code)), buys = left > 0 ? t.rows.filter((x) => x.side === "買進" && !held.has(x.code)) : [];
+    return sells.length || buys.length ? { ...t, old: t.date !== D.meta.date, sells, buys: buys.filter((x) => !x.bk), backup: buys.filter((x) => x.bk) } : null;
+  }
+
+  // ---- 記錄成交：把清單上的買賣一次填完存檔 ----
+  const ETF_NAME = { etf: "0050", lev: "正2（00631L）" };
+  let draft = {}, recDay = "", flash = "";   // draft：還沒存的輸入，切換分頁也不會消失
+  function recRows() {
+    const c = H.core, p = corePlan(), v = todoLeft(), out = [];
+    if (c.todo && p && !p.split.length) c.todo.list.forEach((x) => out.push({ ...x, id: `0|${x.side}|${x.k}`, core: true, name: `<b>${ETF_NAME[x.k]}</b>`, code: ETF_NAME[x.k], on: true }));
+    if (v) [...v.sells, ...v.buys, ...v.backup].forEach((x) => out.push({ ...x, id: `1|${x.side}|${x.code}`, name: byCode[x.code] ? stockLink(byCode[x.code]) : esc(x.code), on: !x.bk }));
+    return out.map((x) => ({ ...x, ...(draft[x.id] || {}) }));
+  }
+  function recHtml() {
+    const rows = recRows(), exec = [H.core.todo, H.todo].filter(Boolean).map((t) => t.exec).sort()[0], now = twToday();
+    if (!rows.length) return "";
+    return `<div class="panel" id="rec-panel"><h3>✍ 記錄成交 <small>買賣完再填，一次存好；沒有成交的取消勾選</small></h3>
+      ${exec && now < exec ? `<p class="muted">${dayTxt(exec)} 開盤買賣完，再回來填這張表。</p>` : ""}
+      <label>成交日 <input type="date" id="rec-day" value="${recDay || (exec && now >= exec ? exec : now)}"></label>
+      <div class="table-wrap fit"><table class="rec"><thead><tr><th class="nosort l">有成交</th><th class="nosort">股數</th><th class="nosort">成交價</th></tr></thead><tbody>
+        ${rows.map((x) => `<tr><td class="l"><label><input type="checkbox" data-r="${x.id}" data-f="on"${x.on ? " checked" : ""}> ${x.side}</label> ${x.name}${x.bk ? ' <span class="muted">候補</span>' : ""}</td>
+          <td><input type="number" min="1" step="1" data-r="${x.id}" data-f="n" value="${x.n}"></td>
+          <td><input type="number" min="0" step="0.01" data-r="${x.id}" data-f="fill" value="${x.fill || ""}" placeholder="收盤 ${x.px}"></td></tr>`).join("")}</tbody></table></div>
+      <p class="hint">股數可以改：開盤比較貴、錢不夠時就少買幾股，填實際買到的股數。</p>
+      <p id="rec-msg" class="warn-txt"></p>
+      <p><button class="ghost main" id="rec-save">全部存好</button> <button class="ghost" id="rec-drop">不買賣了，清掉清單</button></p></div>`;
+  }
+  function saveRec() {
+    const bad = (t) => ($("#rec-msg").textContent = t), day = $("#rec-day").value, rows = recRows().filter((x) => x.on), c = H.core;
+    if (!isDay(day) || day > twToday()) return bad("成交日要填今天或之前的日期。");
+    if (!rows.length) return bad("還沒有勾選任何一筆。");
+    for (const x of rows) {
+      const r = !x.core && H.rows.find((y) => y.code === x.code), max = x.side === "賣出" ? (x.core ? c[x.k] : r.shares) : Infinity;
+      if (!(x.fill > 0)) return bad(`${x.code} 還沒填成交價。沒有成交的話，請取消勾選。`);
+      if (!(Number.isInteger(x.n) && x.n > 0 && x.n <= max)) return bad(`${x.code} 的股數不對${max < Infinity ? `，最多 ${max} 股` : ""}。`);
+      if (r && blocked(r, day)) return bad(`${x.code} 的股數有變動，請先在上面的「除權息與股數變動」確認。`);
+    }
+    const odd = rows.filter((x) => Math.abs(x.fill / x.px - 1) > 0.2);
+    if (odd.length && !confirm(`${odd.map((x) => `${x.code} 成交價 ${x.fill}（清單收盤 ${x.px}）`).join("、")}，差了兩成以上。確定沒有填錯嗎？`)) return;
+    const undo = JSON.stringify(H);
+    coreDivs(day);   // 買賣前的配息用原本的股數算
+    for (const side of ["賣出", "買進"]) for (const x of rows.filter((y) => y.side === side)) {
+      const amt = x.n * x.fill, sell = side === "賣出";
+      if (x.core) {
+        c[x.k] += sell ? -x.n : x.n;
+        c.cash += sell ? amt - etfSellFee(amt) : -amt - buyFee(amt);
+      } else if (sell) doSell(H.rows.find((r) => r.code === x.code), x.n, x.fill, day);
+      else doBuy(x, x.n, x.fill, day, true);
+    }
+    c.cash = Math.round(c.cash);
+    const short = [["核心現金", c.cash], ["可用現金", H.cash]].filter(([, v]) => v < 0);
+    if (short.some(([, v]) => v < -1) && !confirm(`照這些成交價，${short.map(([k, v]) => `${k}不夠 ${money(-v)} 元`).join("、")}。要當成 0 並存檔嗎？按取消可以回去改。`)) { H = JSON.parse(undo); return; }
+    c.cash = Math.max(0, c.cash);
+    H.cash = Math.max(0, H.cash);
+    if (rows.some((x) => x.core)) {
+      const done = new Set(rows.map((x) => x.id));
+      c.at = day;
+      c.todo.list = c.todo.list.filter((x) => !done.has(`0|${x.side}|${x.k}`));
+      if (!c.todo.list.length) { c.did = c.todo.check; c.todo = null; }
+    }
+    draft = {}; recDay = ""; selling = null;
+    saveHold(); syncTodo();
+    let rest = recRows().filter((x) => !x.bk);
+    if (rest.length && confirm(`已存好 ${rows.length} 筆。沒勾選的 ${rest.map((x) => x.side + x.code).join("、")} 就不買賣了嗎？\n\n確定：從清單拿掉\n取消：先留著，之後再記錄`)) { clearTodo(); rest = []; }
+    flash = `✔ 已記錄 ${rows.length} 筆成交，持股和現金都更新了。${rest.length ? `還有 ${rest.length} 筆留在清單上。` : "這次的清單都做完了。"}`;
+    renderHold();
+  }
+  function clearTodo() {
+    const c = H.core;
+    if (c.todo) { c.did = c.todo.check; c.todo = null; }
+    if (H.todo) { H.skip = H.todo.date; H.todo = null; }
+    draft = {}; recDay = "";
+    saveHold();
+  }
+  function dropTodo() {
+    if (!confirm("清掉清單上還沒記錄的買賣？持股和現金不會改變。")) return;
+    clearTodo();
+    flash = "✔ 已清掉清單。";
+    renderHold();
   }
   function renderCore() {
-    const el = $("#core-body"), c = H.core, p = corePlan(), nm = { etf: "0050", lev: "正2（00631L）" }, md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}`;
+    const el = $("#core-body"), c = H.core, p = corePlan(), nm = ETF_NAME, md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}`, t = c.todo;
     $("#c-etf").value = c.etf || ""; $("#c-lev").value = c.lev || ""; $("#c-cash").value = c.cash || ""; $("#c-w").value = c.w;
     if (!p) { el.innerHTML = '<p class="muted">沒有大盤資料，請先執行 update.bat。</p>'; return; }
     const mt = D.markettest, rl = mt && mt.real, core = mt && mt.rows.core;
-    const li = (t) => t.list.map((x) => `<li><b>${x.side}</b> ${nm[x.k]} <b>${sharesTxt(x.n)}</b>　約 ${money(x.amt)} 元（以收盤 ${fmt(p.px[x.k])} 估算）</li>`).join("") || "<li>不用買賣。</li>";
+    const li = (t) => t.list.map((x) => `<li><b>${x.side}</b> ${nm[x.k]} <b>${sharesTxt(x.n)}</b>　約 ${money(x.n * (x.px || p.px[x.k]))} 元（以收盤 ${fmt(x.px || p.px[x.k])} 估算）</li>`).join("") || "<li>不用買賣。</li>";
     const state = (on) => (on ? "站上 200 日線" : "跌破 200 日線");
-    const sat = holdPlan().total, share = p.total > 0 && sat > 0 ? (sat / (sat + p.total)) * 100 : null;
+    const dueHtml = c.due.map((x, i) => `<div class="ev">🔔 0050 在 ${dayTxt(x.date)} 除息，估計配息 <input type="number" min="0" data-cdue="${i}" value="${x.cash}"> 元。
+      <button class="ghost mini" data-cdueok="${i}">已入帳，加進核心現金</button> <button class="ghost mini" data-cdueno="${i}">不用記</button></div>`).join("");
     let body;
     if (p.split.length) body = p.split.map(([d, code, k]) => `<div class="rec-bear">⚠ ${code} 在 ${d} ${k > 1 ? "分割" : "反分割"}，1 股變 ${+k.toFixed(4)} 股。<b>請先把上面的股數改成現在的股數</b>，再看要買賣多少。</div>`).join("");
     else if (p.noPx) body = '<div class="rec-bear">⚠ 這次沒有抓到正2 的價格，請再執行一次 update.bat。</div>';
@@ -1009,39 +1172,129 @@
     else {
       const lev = p.val.lev / p.total, times = (p.val.etf + 2 * p.val.lev) / p.total;
       body = `<p>核心部位 <b>${money(p.total)}</b> 元：0050 ${fmt((p.val.etf / p.total) * 100, 0)}%、正2 ${fmt(lev * 100, 0)}%、現金 ${fmt((c.cash / p.total) * 100, 0)}%，漲跌約是大盤的 ${fmt(times, 1)} 倍。</p>
-        ${p.act ? `<p>${p.late ? `<b>上次檢查日（${p.mo.date}）是跌破 200 日線，正2 還沒換掉。</b>照規則下一個交易日就要換：` : `<b>今天是檢查日，${state(p.mo.above)}。</b>下一個交易日照這張清單做：`}</p>
-          <ul class="todo">${li(p.act)}</ul>
-          ${p.act.list.length ? `<p>手續費和證交稅約 <b>${money(p.act.cost)}</b> 元，做完現金約剩 ${money(p.act.after.cash)} 元。<button class="ghost mini" id="c-done">已照做，更新股數</button></p>` : ""}`
-        : `<p><b>現在不用買賣。</b>下一次檢查日是 <b>${p.mo.next}</b>，當天收盤後更新資料再看。</p>
-          <p class="muted">先試算：如果到時候和 ${md(D.market.date)} 一樣是${state(p.preview.on)}，要做的是</p><ul class="todo muted">${li(p.preview)}</ul>`}`;
+        ${t ? `<p><b>${t.late ? `上次檢查日（${dayTxt(t.check)}）是跌破 200 日線，正2 還沒換掉。` : `${dayTxt(t.check)} 檢查：${state(t.on)}。`}</b>${t.exec ? `${dayTxt(t.exec)} ` : "下一個交易日"}照這張清單做，做完在下面「記錄成交」填成交價：</p>
+          <ul class="todo">${li(t)}</ul><p>手續費和證交稅約 <b>${money(t.cost)}</b> 元。</p>`
+        : `<p><b>現在不用買賣。</b>${p.mo.done ? `${dayTxt(p.mo.date)} 的檢查${c.did === p.mo.date ? "已經處理完" : `結果是${state(p.mo.above)}，目前的比例不用調整`}。` : ""}下一次檢查日是 <b>${p.mo.next}</b>，當天收盤後更新資料再看。</p>
+          ${p.preview ? `<p class="muted">先試算：如果到時候和 ${md(D.market.date)} 一樣是${state(p.preview.on)}，要做的是</p><ul class="todo muted">${li(p.preview)}</ul>` : ""}`}`;
     }
     if (D.market.lev && D.market.lev.date !== D.meta.date) body += `<div class="rec-bear">⚠ 正2 的價格停在 ${D.market.lev.date}，股數只是估算。</div>`;
-    if (share !== null) body += `<p>選股資金佔全部的 <b>${fmt(share, 0)}%</b>${share > 20 ? "，超過建議的兩成。選股的成績起伏大，目前沒有證據能穩定贏過 0050。" : "，在建議的兩成以內。"}</p>`;
-    el.innerHTML = `${body}
+    el.innerHTML = `${dueHtml}${body}
       <details class="bt-old"><summary>這樣做過去的成績和風險</summary>
       <ul>${rl ? `<li>${ym(rl.from)}～${ym(rl.to)} 用實際價格算，已扣成本，${coreName(mt.core_w)}：<b>${pct(rl.core.total, 0)}</b>、最大回撤 ${pct(rl.core.mdd, 0)}；一直持有 0050：${pct(rl.hold.total, 0)}、${pct(rl.hold.mdd, 0)}。換一天檢查，結果在 ${pct(rl.core.min, 0)}～${pct(rl.core.max, 0)} 之間。<span class="muted">（用收盤價算，所以 0050 和推薦頁的長期檢驗差一點）</span></li>` : ""}
         ${core ? `<li>${ym(mt.from)} 至今用大盤指數估算：年化 ${pct(core.all.cagr, 1)}，一直持有是 ${pct(mt.rows.hold.all.cagr, 1)}；但<b>最慘曾經跌掉 ${fmt(-core.all.mdd, 0)}%</b>，一直持有是 ${fmt(-mt.rows.hold.all.mdd, 0)}%。</li>` : ""}
         <li>多賺的部分是多承擔風險換來的，不是判斷比較準。大盤長期下跌時會輸給只抱 0050。</li>
-        <li>0050 配息、另外存入的錢請自己加到「核心現金」，下一次檢查日會一起算進去。</li></ul></details>`;
-    if ($("#c-done")) $("#c-done").addEventListener("click", () => {
-      if (!confirm("股數和現金會改成清單做完的估算結果。實際成交價不同的話，之後請再改核心現金。")) return;
-      Object.assign(c, p.act.after, { at: twToday() });
+        <li>另外存入的錢請加到「核心現金」，或在最上面重新填總資金；下一次檢查日會一起算進去。</li></ul></details>`;
+    $$("[data-cdueok]", el).forEach((b) => b.addEventListener("click", () => {
+      const v = $(`[data-cdue="${b.dataset.cdueok}"]`, el).value, cash = Number(v);
+      if (v === "" || !(cash >= 0)) return;
+      c.cash = Math.round(c.cash + cash);
+      c.due.splice(+b.dataset.cdueok, 1);
       saveHold(); renderHold();
-    });
+    }));
+    $$("[data-cdueno]", el).forEach((b) => b.addEventListener("click", () => {
+      if (!confirm("不再提醒這筆配息，核心現金不會改變。確定嗎？")) return;
+      c.due.splice(+b.dataset.cdueno, 1);
+      saveHold(); renderHold();
+    }));
+  }
+
+  // ---- 總資金：分成 0050／正2 和選股兩份；只調整兩邊的現金，不會為了比例要你賣股票 ----
+  function assets() {
+    const c = H.core, p = corePlan(), pl = holdPlan(), due = c.due.reduce((a, x) => a + x.cash, 0);
+    const bad = !p && (c.etf || c.lev) ? "沒有 0050 的價格" : p && p.noPx && c.lev ? "沒有正2 的價格" : (p && p.split.length) || H.rows.some((r) => blocked(r)) ? "有股票的股數變動還沒確認" : "";
+    const held = (p && p.val ? p.val.etf + p.val.lev : p ? c.etf * p.px.etf : 0) + due;   // 0050／正2 市值＋還沒入帳的配息
+    return { bad, coreHeld: held, core: held + c.cash, satHeld: pl.total - H.cash, sat: pl.total };
+  }
+  let split = "";   // 剛按完「分配」的說明，顯示一次
+  function renderTotal() {
+    const a = assets(), all = a.core + a.sat, share = all > 0 ? (a.sat / all) * 100 : 0;
+    $("#t-all").value = all > 0 && !a.bad ? Math.round(all) : "";
+    $("#t-sat").value = H.sat;
+    $("#total-body").innerHTML = a.bad ? `<p class="muted">${a.bad}，處理完才能計算總資金。</p>`
+      : !(all > 0) ? '<p class="muted">第一次使用：填你打算投入的總金額，按「分配」就好。已經有 0050 或股票的話，先在下面填好股數，再回來填總資金（要包含那些股票）。</p>'
+      : `<p>0050／正2 <b>${money(a.core)}</b> 元（${fmt(100 - share, 0)}%）、選股 <b>${money(a.sat)}</b> 元（${fmt(share, 0)}%）。${share > 20.5 ? "<b>選股超過建議的兩成</b>：成績起伏大，目前沒有證據能穩定贏過 0050。" : ""}</p>${split}`;
+    split = "";
+  }
+  $("#t-go").addEventListener("click", () => {
+    const T = Number($("#t-all").value), w = Math.min(100, Math.max(0, Number($("#t-sat").value) || 0)), a = assets(), say = (t) => ($("#total-body").innerHTML = `<p class="warn-txt">${t}</p>`);
+    if (a.bad) return;
+    if (!(T > 0)) return say("請先填總資金。");
+    let sat = (T * w) / 100 - a.satHeld, core = T - (T * w) / 100 - a.coreHeld, note = "";
+    if (sat + core < -1) return say(`手上的股票市值已經有 ${money(a.satHeld + a.coreHeld)} 元，總資金要包含它們，請填大一點的數字。`);
+    if (sat < 0) { core += sat; sat = 0; note = "手上的選股已經超過這個比例，剩下的現金都分給 0050／正2；不用為了比例賣股票。"; }
+    if (core < 0) { sat += core; core = 0; note = "手上的 0050／正2 已經超過這個比例，剩下的現金都分給選股；不用為了比例賣掉。"; }
+    [sat, core] = [Math.max(0, Math.round(sat)), Math.max(0, Math.round(core))];
+    if ((H.cash || H.core.cash) && (sat !== H.cash || core !== H.core.cash) && !confirm(`選股的可用現金會從 ${money(H.cash)} 改成 ${money(sat)} 元，核心現金從 ${money(H.core.cash)} 改成 ${money(core)} 元。確定嗎？`)) return;
+    Object.assign(H, { sat: w, cash: sat });
+    Object.assign(H.core, { cash: core, did: "" });
+    split = `<p class="ok-note">✔ 已分配。${note}要買賣哪些、各幾股，看下面的說明。</p>`;
+    saveHold(); renderHold();
+  });
+
+  // ---- 今天要做什麼（首頁最上方） ----
+  function nextSwap() {   // 下一個換股決定日
+    const m = D.meta, ss = m.sessions || [], week = (d) => Math.floor((Date.parse(d) / 86400000 + 3) / 7);
+    if (H.every === 2 && m.biweek) return m.biweek.next;
+    return m.provisional.w ? m.week_last : ss.filter((d) => week(d) === week(ss[0])).pop() || "";
+  }
+  function renderToday() {
+    const el = $("#today"), m = D.meta, c = H.core, now = twToday(), v = todoLeft(), t = c.todo, ss = m.sessions || [], p = corePlan();
+    const miss = ss.filter((d) => Date.now() >= Date.parse(`${d}T16:30:00+08:00`)), useCore = c.etf > 0 || c.lev > 0 || c.cash > 0, useSat = H.rows.length > 0 || H.cash > 0;
+    const go = (id, txt) => ` <button class="ghost mini" data-go="${id}">${txt}</button>`, li = [], nameOf = (code) => (byCode[code] ? stockLink(byCode[code]) : esc(code));
+    const names = (list, k) => { const x = list.filter((y) => y.side === k); return x.length ? `<b>${k}</b> ${x.map((y) => `${y.k ? ETF_NAME[y.k] : nameOf(y.code)} ${sharesTxt(y.n)}`).join("、")}` : ""; };
+    const both = (list) => [names(list, "賣出"), names(list, "買進")].filter(Boolean).join("；");
+    let head = "今天不用買賣";
+    if (v || t) {
+      const exec = [v, t].filter(Boolean).map((x) => x.exec).sort()[0];
+      head = !exec || now < exec ? `${exec ? dayTxt(exec) : "下一個交易日"}開盤後要買賣` : now === exec ? "今天要買賣，做完記錄成交" : `${dayTxt(exec)}的買賣還沒記錄`;
+      if (t) li.push(`0050／正2：${both(t.list)}`);
+      if (v) li.push(`選股：${both([...v.sells, ...v.buys])}`);
+      li.push(`買賣完填成交價；沒有照做的話，把清單清掉。${go("rec-panel", "看清單、記錄成交")}`);
+    } else if (!useCore && !useSat) {
+      head = "先填總資金";
+      li.push(`填一個金額，就會算出 0050、正2 和選股各要買多少。${go("t-all", "去填總資金")}`);
+    } else if (miss.length) head = "先更新資料";
+    else if (useSat && !m.chip_ok && !m.provisional.w && !biOff()) head = "換股清單還沒好";
+    if (miss.length) li.push(autoSoon(miss) ? `${dayTxt(miss[0])}的資料會在 20:30 自動更新，之後重新整理這一頁。` : `資料還停在 ${dayTxt(m.date)}。請執行 update.bat；已經更新過的話，重新整理這一頁。`);
+    else if (!m.chip_ok) li.push("法人資料還沒到齊，買進清單要等晚一點更新才會出現。");
+    const wait = H.rows.filter((r) => blocked(r)), pay = H.rows.reduce((a, r) => a + (blocked(r) ? 0 : pendingEvents(r).length), 0) + H.due.length;
+    if (wait.length) li.push(`${wait.map((r) => nameOf(r.code)).join("、")} 的股數有變動，先確認才能算清單。${go("ev-panel", "去確認")}`);
+    if (p && p.split.length) li.push(`${p.split.map((x) => esc(x[1])).join("、")} 分割了，先改成現在的股數才能計算。${go("c-etf", "去改")}`);
+    if (pay) li.push(`選股有 ${pay} 筆股利，真的入帳後再按「已入帳」。${go("ev-panel", "去看")}`);
+    if (c.due.length) li.push(`0050 有 ${c.due.length} 筆配息，真的入帳後再按「已入帳」。${go("core-body", "去看")}`);
+    if ((H.rows.length || c.etf || c.lev) && !(H.backup && (Date.parse(now) - Date.parse(H.backup)) / 864e5 <= 30)) li.push(`${H.backup ? `上次備份是 ${dayTxt(H.backup)}` : "持股紀錄還沒有備份過"}，清除瀏覽資料會不見。 <button class="ghost mini" data-export>匯出備份</button>`);
+    // 下次要看的日子：同一天的合併
+    const mo = D.market && D.market.month, plan = {};
+    const add = (d, what) => { if (d) (plan[d] = plan[d] || []).push(what); };
+    if (useSat || !useCore) add(nextSwap(), H.every === 2 ? "每兩週換股清單" : "每週換股清單");
+    if (mo && (useCore || !useSat)) add(mo.next, "0050／正2 每月檢查");
+    const next = Object.keys(plan).filter((d) => d >= now).sort().map((d) => { const x = ss.find((y) => y > d); return `<li><b>${dayTxt(d)}</b>晚上：看${plan[d].join("、")}${x ? `；有要買賣的話，${dayTxt(x)}開盤做` : ""}</li>`; }).join("");
+    el.innerHTML = `<h3>📌 今天要做什麼 <small>資料到 ${dayTxt(m.date)}${m.auto ? "，平日 20:30 自動更新" : "；雙擊 auto_on.bat 可以改成每天自動更新"}</small></h3>
+      <div class="big">${head}</div>${li.length ? `<ul class="todo">${li.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}
+      ${next ? `<div class="muted">下次要看</div><ul class="todo">${next}</ul>` : ""}`;
+    $$("[data-go]", el).forEach((b) => b.addEventListener("click", () => {
+      switchTab("hold");
+      const x = $("#" + b.dataset.go) || $("#hold-body");
+      x.scrollIntoView({ block: "center" });
+      if (x.matches("input")) x.focus({ preventScroll: true });
+    }));
+    $$("[data-export]", el).forEach((b) => b.addEventListener("click", exportHold));
   }
 
   let selling = null;   // 正在填賣出股數的那筆持股
   const REC_KEYS = Object.keys(DEFAULTS).filter((k) => k !== "top_n" && !k.startsWith("out_"));
   function renderHold() {
+    syncTodo();
+    renderTotal();
     renderCore();
-    const pl = holdPlan(), el = $("#hold-body");
+    renderToday();
+    const pl = holdPlan(), el = $("#hold-body"), td = todoLeft(), early = D.meta.provisional.w && !pl.off;
     const custom = REC_KEYS.some((k) => P[k] !== DEFAULTS[k]);
     const old = (Date.now() - new Date(D.meta.date + "T00:00:00+08:00")) / 86400000 > 5;
     const warn = [];
     if (old) warn.push(`資料停在 ${D.meta.date}，請先執行 update.bat 再看換股清單。`);
-    if (D.meta.provisional.w && !pl.off) warn.push(`這週還沒收完，下面的清單只是預覽。本週最後一個交易日是 ${D.meta.week_last}，當天 16:30 後更新資料，再照清單操作。`);
     if (custom) warn.push("你改過推薦頁的條件，買進清單會照你的條件挑，和回測、實盤追蹤用的預設條件不同。");
-    const wait = H.rows.filter(blocked);
+    const wait = H.rows.filter((r) => blocked(r));
     let cost = 0, mkt = 0;
     const rows = H.rows.map((r, i) => {
       const s = byCode[r.code], c = costOf(r), v = pl.value(r) - sellFee(pl.value(r)) + (r.div || 0) + dueCash(r), why = exitWhy(s), wrong = wait.includes(r);
@@ -1049,7 +1302,7 @@
       return `<tr><td class="l">${s ? stockLink(s) : `<b>${esc(r.code)}</b> <span class="muted">無資料</span>`}</td><td>${r.date ? esc(r.date) : `<input type="date" data-date="${i}" title="填了才能檢查除權息與分割">`}</td><td>${fmt(r.px)}</td>
         <td>${sharesTxt(r.shares)}</td><td>${s ? fmt(s.close) : "–"}</td><td>${money(pl.value(r))}</td><td>${wrong ? '<span class="muted">先確認股數</span>' : s ? `${sgn(v - c)}（${pct((v / c - 1) * 100, 1)}）` : "–"}</td>
         <td>${pl.total > 0 && !wait.length ? fmt((pl.value(r) / pl.total) * 100, 1) + "%" : "–"}</td>
-        <td>${!s ? '<span class="muted">請自行判斷</span>' : why ? `<span class="tag bad">${pl.off ? `${why}，換股日還是這樣就賣` : `出場（${why}）`}</span>` : '<span class="tag ok">續抱</span>'}</td>
+        <td>${!s ? '<span class="muted">請自行判斷</span>' : why ? `<span class="tag bad">${pl.off || early || (td && td.old) ? `${why}，換股日還是這樣就賣` : `出場（${why}）`}</span>` : '<span class="tag ok">續抱</span>'}</td>
         <td>${selling === r ? `<span class="sellbox">賣 <input type="number" id="s-n" min="1" max="${r.shares}" value="${r.shares}"> 股，成交價 <input type="number" id="s-px" min="0" step="0.01" value="${s ? s.close : r.px}">
           <button class="ghost mini" id="s-ok">確認</button> <button class="ghost mini" id="s-no">取消</button></span>`
           : `<button class="ghost mini" data-sell="${i}">記錄賣出</button> <button class="ghost mini" data-del="${i}">刪除</button>`}</td></tr>`;
@@ -1057,8 +1310,13 @@
     const big = pl.keeps.filter((r) => pl.total > 0 && pl.value(r) / pl.total >= 0.2);
     const bigHtml = big.length ? `<p class="hint">⚠ ${big.map((r) => `${byCode[r.code] ? stockLink(byCode[r.code]) : esc(r.code)} 佔 ${fmt((pl.value(r) / pl.total) * 100, 0)}%`).join("、")}，已超過一檔份額（1/${N_MAX}）的兩倍。規則是續抱不調整，但這檔大跌時對總資產的影響也會變大；要不要先賣一部分，請自行決定。</p>` : "";
     const sellHtml = pl.sells.map((r) => `<li><b>賣出</b> ${stockLink(byCode[r.code])} 全部 ${sharesTxt(r.shares)}　<span class="tag bad">${exitWhy(byCode[r.code])}</span></li>`).join("");
-    const buyHtml = pl.buys.map((b) => `<li><b>買進</b> ${stockLink(b.s)} <b>${sharesTxt(b.n)}</b>　約 ${money(b.n * b.s.close)} 元（以收盤 ${fmt(b.s.close)} 估算）
-        <button class="ghost mini" data-buy="${b.s.code}" data-n="${b.n}">記錄買進</button></li>`).join("");
+    const buyHtml = pl.buys.map((b) => `<li><b>買進</b> ${stockLink(b.s)} <b>${sharesTxt(b.n)}</b>　約 ${money(b.n * b.s.close)} 元（以收盤 ${fmt(b.s.close)} 估算）</li>`).join("");
+    // 資料已經更新，但上一張清單還沒記錄：先顯示當時的清單
+    const nameOf = (x) => (byCode[x.code] ? stockLink(byCode[x.code]) : esc(x.code)), stocks = (list) => list.map((x) => byCode[x.code]);
+    const oldHtml = td && td.old ? `<p>這是 <b>${dayTxt(td.date)}</b>收盤算出、${td.exec ? dayTxt(td.exec) : "下一個交易日"}要做的清單。<b>記錄成交或清掉之後</b>，才會用新資料算下一次。</p>
+      <ul class="todo">${[...td.sells, ...td.buys].map((x) => `<li><b>${x.side}</b> ${nameOf(x)} <b>${sharesTxt(x.n)}</b>　約 ${money(x.n * x.px)} 元（以當時收盤 ${fmt(x.px)} 估算）</li>`).join("")}</ul>
+      ${indWarn([...stocks(H.rows.filter((r) => !td.sells.some((x) => x.code === r.code))), ...stocks(td.buys)], "照做之後，持股")}
+      ${td.backup.length ? `<p>開盤漲停買不到時，依序改買：${td.backup.map(nameOf).join("、")}</p>` : ""}` : "";
     const none = !H.rows.length && !(H.cash > 0);
     // 除權息、分割、減資：列出建議數字，使用者確認後才寫進持股
     const evs = H.rows.flatMap((r) => pendingEvents(r).map((e) => ({ r, e })));
@@ -1069,7 +1327,7 @@
       if (kind === "息") return `${nm}<b>除息</b>，${c}`;
       return `${nm}<b>${{ 權: "除權（配股）", 權息: "除權息", 分割: "股票分割", 減資: "減資" }[kind]}</b>，1 股變 ${+k.toFixed(4)} 股${c ? `，另發現金${c}` : ""}`;
     };
-    const evHtml = evs.length || H.due.length ? `<div class="panel ev"><h3>🔔 除權息與股數變動 <small>確認後才會更新持股和現金</small></h3><ul class="todo">
+    const evHtml = evs.length || H.due.length ? `<div class="panel ev" id="ev-panel"><h3>🔔 除權息與股數變動 <small>確認後才會更新持股和現金</small></h3><ul class="todo">
       ${evs.map(({ r, e }, n) => `<li>${evText(r, e)}<br>
         ${evShares(e) ? `股數 ${sharesTxt(r.shares)} → <input type="number" min="1" data-evn="${n}" value="${e[3] === null ? "" : Math.floor(r.shares * e[3] + 1e-3)}"> 股　` : ""}
         ${e[2] !== 0 ? `實收現金 <input type="number" min="0" data-evc="${n}" value="${e[2] === null ? "" : Math.floor(r.shares * e[2])}"> 元　` : ""}
@@ -1078,33 +1336,43 @@
       <p class="hint">現金股利通常在除息後一個多月才入帳，<b>真的收到再按「已入帳」</b>；在那之前會先算進總資產和損益，但不算可用現金。金額沒扣匯費和健保補充保費，請改成實際收到的數字。
         配股也要等一個多月才會進帳戶，進帳前那些股數還不能賣。</p></div>` : "";
     const noDate = H.rows.some((r) => !r.date);
-    el.innerHTML = `
-      ${warn.map((w) => `<div class="rec-bear">⚠ ${w}</div>`).join("")}
-      ${evHtml}
-      <div class="panel"><h3>📋 換股清單 <small>依 ${D.meta.date} 收盤計算，下一個交易日開盤執行</small></h3>
-        ${none ? '<p class="muted">先在下面填入可用現金，已經有持股的話也一起加進來，這裡就會算出要買賣哪些股票。</p>' : wait.length ? `<p>${wait.map((r) => (byCode[r.code] ? stockLink(byCode[r.code]) : esc(r.code))).join("、")} 的股數有變動，<b>請先在上面確認</b>，總資產和每檔要買多少才會正確。</p>` : pl.off ? `<p><b>這週不用買賣。</b>你選的是每兩週換股，下一次換股日是 <b>${D.meta.biweek.next}</b>，當天收盤後更新資料再看清單。</p>
-        <p>總資產 <b>${money(pl.total)}</b> 元，持有 ${pl.keeps.length} 檔。</p>` : `
+    const listHtml = `
         <p>總資產 <b>${money(pl.total)}</b> 元，每檔分配 <b>${money(pl.slot)}</b> 元（1/${N_MAX}）。${pl.due > 0 ? `總資產包含還沒入帳的股利約 ${money(pl.due)} 元。` : ""}
           持股上限 <b>${pl.bear ? N_BEAR : N_MAX}</b> 檔${pl.bear ? "（0050 在 200 日均線下）" : ""}，續抱 ${pl.keeps.length} 檔、出場 ${pl.sells.length} 檔、可補 ${pl.room} 檔。${H.every === 2 && D.meta.biweek && !D.meta.provisional.w ? `這週是換股週，再下一次是 ${D.meta.biweek.next}。` : ""}</p>
         <ul class="todo">${sellHtml}${buyHtml}${!D.meta.chip_ok && pl.room ? "<li><b>還不能決定要買什麼</b>：法人資料還沒到齊。晚一點再執行 update.bat，買進清單就會出現。</li>" : sellHtml || buyHtml ? "" : "<li>這次不用買賣。</li>"}</ul>
-        ${bigHtml}
+        ${bigHtml}${indWarn([...stocks(pl.keeps), ...pl.buys.map((b) => b.s)], "照做之後，持股")}
         ${D.meta.chip_ok && pl.buys.length < pl.room ? `<p class="hint">可補 ${pl.room} 檔，但只列出 ${pl.buys.length} 檔：符合條件的股票或現金不夠，剩下的先放現金。</p>` : ""}
         ${pl.buys.some((b) => b.s.disp) ? '<p class="hint">標示「處置」的股票是分盤撮合，可能要先付全額款項。買不到或不想買，可以改買後面的候補。</p>' : ""}
         ${pl.buys.length && pl.backup.length ? `<p>開盤漲停買不到時，依序改買：${pl.backup.map(stockLink).join("、")}</p>` : ""}
         <p>照做之後，現金約剩 <b>${money(pl.cash)}</b> 元。${pl.traded > 0 ? `這次的手續費和證交稅約 <b>${money(pl.cost)}</b> 元，是買賣金額的 ${fmt((pl.cost / pl.traded) * 100, 2)}%。` : ""}</p>
-        <p class="hint">股數用收盤價估算，實際成交價會不同。不到 1 張的部分要用零股下單，盤中零股 9:10 才開始撮合，成交價可能和開盤價有落差；單筆金額很小時，券商最低手續費的影響會變大。</p>`}</div>
+        <p class="hint">股數用收盤價估算，實際成交價會不同。不到 1 張的部分要用零股下單，盤中零股 9:10 才開始撮合，成交價可能和開盤價有落差；單筆金額很小時，券商最低手續費的影響會變大。</p>`;
+    el.innerHTML = `
+      ${flash ? `<div class="ok-note">${flash}</div>` : ""}
+      ${warn.map((w) => `<div class="rec-bear">⚠ ${w}</div>`).join("")}
+      ${evHtml}
+      <div class="panel"><h3>📋 換股清單 <small>依 ${td ? td.date : D.meta.date} 收盤計算，下一個交易日開盤執行</small></h3>
+        ${oldHtml ? oldHtml : none ? '<p class="muted">先在最上面填總資金並按「分配」，這裡就會算出要買賣哪些股票。</p>' : wait.length ? `<p>${wait.map((r) => (byCode[r.code] ? stockLink(byCode[r.code]) : esc(r.code))).join("、")} 的股數有變動，<b>請先在上面確認</b>，總資產和每檔要買多少才會正確。</p>` : pl.off ? `<p><b>這週不用買賣。</b>你選的是每兩週換股，下一次換股日是 <b>${D.meta.biweek.next}</b>，當天收盤後更新資料再看清單。</p>
+        <p>總資產 <b>${money(pl.total)}</b> 元，持有 ${pl.keeps.length} 檔。</p>` : early ? `<p><b>現在不用買賣。</b>這次的換股日是 <b>${dayTxt(D.meta.week_last)}</b>，當天晚上更新資料後再看清單。</p>
+        <details class="bt-old"><summary>先看目前的預覽（到換股日可能會變，不要照著買賣）</summary>${listHtml}</details>`
+        : H.skip === D.meta.date ? '<p>這次的清單已經清掉，等下一次換股日再看。<button class="ghost mini" id="todo-back">重新列出清單</button></p>' : listHtml}</div>
+      ${recHtml()}
       <div class="table-wrap"><table><thead><tr>${["股票", "買進日", "買進均價", "股數", "收盤", "市值", "未實現損益", "佔總資產", "訊號", ""].map((t, i) => `<th class="nosort ${i ? "" : "l"}">${t}</th>`).join("")}</tr></thead>
         <tbody>${rows || '<tr><td colspan="10" class="empty">還沒有持股</td></tr>'}</tbody></table></div>
       <p class="hint">${H.rows.length ? `合計未實現損益 ${sgn(mkt - cost)} 元（已扣買賣手續費與證交稅，手續費照下面設定的折數，已計入上面提醒過的股利${wait.length ? "；不含股數待確認的股票" : ""}）。　` : ""}已實現損益 ${sgn(H.realized)} 元${noDate ? "<br>有持股沒填買進日，系統沒辦法提醒它的除權息和分割，請在表格裡補上。" : ""}</p>`;
     $("#h-cash").value = H.cash || "";
     $("#h-every").value = H.every;
     $("#h-disc").value = H.disc; $("#h-minfee").value = H.minfee;
-    $$("[data-buy]", el).forEach((b) => b.addEventListener("click", () => {
-      $("#h-code").value = b.dataset.buy; $("#h-px").value = byCode[b.dataset.buy].close; $("#h-n").value = b.dataset.n;
-      $("#h-date").value = ""; $("#h-deduct").checked = true;
-      $("#h-msg").textContent = "請改成實際成交的價格和股數，再按「加入」。";
-      $("#h-px").focus();
+    flash = "";
+    $$("[data-r]", el).forEach((x) => x.addEventListener("input", () => {
+      const f = x.dataset.f;
+      (draft[x.dataset.r] = draft[x.dataset.r] || {})[f] = f === "on" ? x.checked : Number(x.value);
     }));
+    if ($("#rec-save")) {
+      $("#rec-day").addEventListener("change", (e) => (recDay = e.target.value));
+      $("#rec-save").addEventListener("click", saveRec);
+      $("#rec-drop").addEventListener("click", dropTodo);
+    }
+    if ($("#todo-back")) $("#todo-back").addEventListener("click", () => { H.skip = ""; saveHold(); renderHold(); });
     $$("[data-sell]", el).forEach((b) => b.addEventListener("click", () => {
       const r = H.rows[+b.dataset.sell];
       if (blocked(r)) { alert(`${r.code} 的股數有變動，請先在上面的「除權息與股數變動」確認。`); return; }
@@ -1117,13 +1385,7 @@
       $("#s-ok").addEventListener("click", () => {
         const r = selling, n = Number($("#s-n").value), px = Number($("#s-px").value);
         if (!(Number.isInteger(n) && n > 0 && n <= r.shares) || !(px > 0)) { alert(`請填成交價，股數要在 1～${r.shares} 之間。`); return; }
-        settle(r);
-        const got = n * px - sellFee(n * px), before = costOf(r), div = Math.round(((r.div || 0) * n) / r.shares);
-        r.shares -= n;
-        if (r.div) r.div -= div;
-        H.cash = Math.round(H.cash + got);
-        H.realized = Math.round(H.realized + got + div - (before - costOf(r)));
-        if (!r.shares) H.rows.splice(H.rows.indexOf(r), 1);
+        doSell(r, n, px);
         selling = null;
         saveHold(); renderHold();
       });
@@ -1169,12 +1431,14 @@
   }
   [["etf", 1], ["lev", 1], ["cash", 0], ["w", 0]].forEach(([k, shares]) => $("#c-" + k).addEventListener("change", (e) => {
     const x = Math.max(0, Number(e.target.value) || 0);
+    if (shares) coreDivs();   // 之前的配息用原本的股數算
     H.core[k] = k === "w" ? Math.min(50, x) : shares ? Math.floor(x) : x;
-    if (shares) H.core.at = twToday();
+    H.core.did = "";
+    if (shares) Object.assign(H.core, { at: twToday(), todo: null });
     saveHold(); renderHold();
   }));
   $("#h-cash").addEventListener("change", (e) => { H.cash = Math.max(0, Number(e.target.value) || 0); saveHold(); renderHold(); });
-  $("#h-every").addEventListener("change", (e) => { H.every = e.target.value === "2" ? 2 : 1; saveHold(); renderHold(); });
+  $("#h-every").addEventListener("change", (e) => { H.every = e.target.value === "2" ? 2 : 1; saveHold(); renderHold(); btRendered = false; renderBacktest(); });
   $("#h-disc").addEventListener("change", (e) => { const x = Number(e.target.value); H.disc = x > 0 && x <= 10 ? x : 10; saveHold(); renderHold(); });
   $("#h-minfee").addEventListener("change", (e) => { H.minfee = Math.max(0, Number(e.target.value) || 0); saveHold(); renderHold(); });
   $("#h-add").addEventListener("click", () => {
@@ -1184,27 +1448,24 @@
     if (!(px > 0) || !(n > 0)) { msg.textContent = "請填買進價和股數（1 張 = 1000 股）。"; return; }
     const pay = n * px + buyFee(n * px), same = H.rows.find((r) => r.code === s.code);
     if (same && blocked(same)) { msg.textContent = `${s.code} 的股數有變動，請先在上面的「除權息與股數變動」確認，再加入新買的。`; return; }
-    if ($("#h-deduct").checked) {
-      if (pay > H.cash + 1) { msg.textContent = `現金不足：需要 ${money(pay)} 元，目前只有 ${money(H.cash)} 元。`; return; }
-      H.cash = Math.max(0, Math.round(H.cash - pay));
-    }
+    const deduct = $("#h-deduct").checked;
+    if (deduct && pay > H.cash + 1) { msg.textContent = `現金不足：需要 ${money(pay)} 元，目前只有 ${money(H.cash)} 元。`; return; }
     // 從現金扣除＝剛買的，沒填買進日就當作今天（台灣時間）
-    const day = $("#h-date").value || ($("#h-deduct").checked ? twToday() : "");
-    if (same) {   // 同一檔加碼：合併成加權平均成本
-      settle(same);
-      same.px = Math.round(((same.px * same.shares + px * n) / (same.shares + n)) * 10000) / 10000;
-      same.shares += n;
-    } else H.rows.push({ code: s.code, px, shares: n, date: day });
+    doBuy(s, n, px, $("#h-date").value || (deduct ? twToday() : ""), deduct);
+    H.cash = Math.max(0, H.cash);
     saveHold(); renderHold();
     msg.textContent = `已加入 ${s.code} ${s.name} ${sharesTxt(n)}。`;
     ["#h-code", "#h-px", "#h-n"].forEach((k) => ($(k).value = ""));
   });
-  $("#h-export").addEventListener("click", () => {
+  function exportHold() {
+    H.backup = twToday();
+    saveHold(); renderToday();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(H, null, 1)], { type: "application/json" }));
-    a.download = `我的持股_${D.meta.date}.json`;
+    a.download = `我的持股_${H.backup}.json`;
     a.click();
-  });
+  }
+  $("#h-export").addEventListener("click", exportHold);
   $("#h-import").addEventListener("change", async (e) => {
     const f = e.target.files[0], msg = $("#h-msg");
     if (!f) return;
@@ -1213,7 +1474,8 @@
       const good = x && isNum(x.cash) && Array.isArray(x.rows) && x.rows.every((r) => typeof r.code === "string" && r.px > 0 && r.shares > 0);
       if (!good) throw new Error("format");
       if ((H.rows.length || H.core.etf || H.core.lev) && !confirm("匯入會取代目前的持股紀錄，要繼續嗎？")) return;
-      H = { core: x.core ? cleanCore(x.core) : H.core,   // 舊的備份沒有 0050／正2，保留目前填的
+      // 舊的備份沒有 0050／正2，保留目前填的；待辦清單不匯入，用現在的資料重新算
+      H = { core: x.core ? cleanCore({ ...x.core, todo: null }) : H.core, todo: null, skip: isDay(x.skip) ? x.skip : "", backup: isDay(x.backup) ? x.backup : "", sat: x.sat >= 0 && x.sat <= 100 ? +x.sat : 20,
         cash: x.cash, realized: isNum(x.realized) ? x.realized : 0,
         disc: x.disc > 0 && x.disc <= 10 ? x.disc : H.disc, minfee: x.minfee >= 0 ? x.minfee : H.minfee, every: x.every === 2 ? 2 : x.every === 1 ? 1 : H.every,
         rows: x.rows.map((r) => ({ code: r.code, px: +r.px, shares: Math.floor(+r.shares), date: String(r.date || ""),
@@ -1310,16 +1572,22 @@
     <h4>🧭 大盤趨勢</h4>
     <p>以 0050 是否站上 200 日均線判斷長期趨勢。用 1999 年至今的大盤檢驗，「跌破就空手」能把最大回撤減少一半左右，但不會多賺，長期多頭時還會少賺很多。
       詳細數字在大盤趨勢區塊的「長期檢驗」。這是核心部位的參考，個股推薦適合作為小比例的衛星部位。</p>
+    <h4>📌 今天要做什麼</h4>
+    <p>首頁最上方直接寫今天要不要買賣、下次哪天要看。換股日和 0050／正2 檢查日的清單會<b>保留到你記錄成交或按「清掉清單」為止</b>，隔天資料更新也不會不見。</p>
     <h4>💼 我的持股</h4>
+    <p><b>總資金</b>：填一個總數和選股比例（預設 20%），按「分配」就會分成 0050／正2 和選股兩份現金。總數要包含手上已經有的股票；只會調整現金，不會為了比例要你賣股票。</p>
+    <p><b>記錄成交</b>：有清單時會出現一張表，買賣完把成交價填進去，一次存好。沒有成交的取消勾選；買到候補的話，勾候補那一列。</p>
     <p><b>0050／正2 試算</b>：每月最後一個交易日收盤檢查一次。0050 站上 200 日線，核心部位放七成 0050、三成正2（比例可調）；跌破就把正2 全部換回 0050，不留現金。
       平常放著不調整，每年 12 月那次檢查再調回比例。過去能贏過 0050 是因為多承擔風險，跌的時候也會比較深。</p>
     <p><b>換股頻率</b>可以選每週或每兩週。每兩週是隔週才照規則檢查一次，中間那週不買也不賣，跌破季線也等到換股日再處理。好處是少操作一半、買賣少一到兩成，回測看不出哪一種賺得比較多：每兩週只要起點錯開一週，成績就差很多（見推薦頁的長期檢驗）。不要看哪邊漂亮就換來換去，那樣兩種規則都不算。</p>
-    <p>填入可用現金和持股，會依同一套規則算出這次要賣哪些、買哪些、各買幾股。資料只存在這台電腦的瀏覽器，清除瀏覽資料會一併刪除，請偶爾按「匯出備份」。
-      持股遇到除權息、股票分割或減資時，頁面會列出建議的股數和金額，按確認後才會更新。</p>
+    <p>資料只存在這台電腦的瀏覽器，清除瀏覽資料會一併刪除；超過 30 天沒有備份，首頁會提醒。
+      持股（包括 0050）遇到除權息、股票分割或減資時，頁面會列出建議的股數和金額，按確認後才會更新。</p>
+    <p><b>同產業太集中</b>：換股清單或推薦名單裡，同一個產業有 3 檔以上、而且佔四成以上時會提醒。只是提醒，名單照規則不變。</p>
     <h4>📒 實盤追蹤</h4>
     <p>每次更新會把當時的推薦追加到 <b>track/picks.jsonl</b>，不再修改，用來檢驗規則對未來是否真的有效。請不要手動編輯或刪除這個檔案。</p>
     <h4>🔄 更新資料</h4>
-    <p>每天 16:30 以後（三大法人資料公布後）雙擊 <b>update.bat</b>，完成後重新整理此頁。自訂概念股請編輯 <b>config/concepts.json</b>，新聞關鍵字在 <b>config/news_keywords.json</b>。</p>
+    <p>雙擊一次 <b>auto_on.bat</b>，之後平日 20:30 會在背景自動更新（電腦當時沒開，下次開機登入後補跑），打開或重新整理這一頁就是新資料；要關閉就雙擊 <b>auto_off.bat</b>。
+      想早點看，可以在 16:30 以後（三大法人資料公布後）自己雙擊 <b>update.bat</b>。自訂概念股請編輯 <b>config/concepts.json</b>，新聞關鍵字在 <b>config/news_keywords.json</b>。</p>
     <h4>⚠ 限制</h4>
     <ul><li>K 線與指標已還原除權息、股票分割與減資，所以過去的價格會比當時實際看到的低；最新收盤價不受影響。</li>
       <li><b>概念股族群有後見之明</b>：config/concepts.json 是現在才整理的，近 3 年回測會因此偏高，請以不含概念股的「長期檢驗」為準。</li>
@@ -1393,17 +1661,22 @@
     　<span title="歷史資料起始 ${m.history_from}">更新於 ${m.generated}</span>`;
 
   // 資料過期、名單漏記的提醒（依證交所休市日曆判斷）
+  function autoSoon(miss, now = Date.now()) {   // 只差今天、還沒到自動更新的時間
+    return !!m.auto && miss.length === 1 && now < Date.parse(`${miss[0]}T21:00:00+08:00`);
+  }
   function notices(now) {
     const ss = m.sessions || [], at = (d, t) => new Date(`${d}T${t}:00+08:00`), md = (d) => `${+d.slice(5, 7)}/${+d.slice(8)}`;
     const week = (d) => Math.floor((Date.parse(d) / 86400000 + 3) / 7), all = [m.date, ...ss], out = [];
     if (!m.chip_ok) out.push(`${md(m.date)} 的法人買賣超還沒到齊（目前到 ${m.chip_date ? md(m.chip_date) : "–"}），<b>資金流向、推薦、資金流出和買進清單都還不能用</b>。法人資料通常 16:30 以後公布，請晚一點再執行 update.bat。`);
     const miss = ss.filter((d) => now >= at(d, "16:30"));
-    if (miss.length) out.push(`資料停在 ${md(m.date)}，之後已經有 ${miss.length}${miss.length === ss.length ? " 個以上的" : " 個"}交易日，下面的名單和訊號都過期了。請執行 update.bat。`);
+    const soon = autoSoon(miss, +now);
+    if (soon) out.push(`${md(miss[0])} 的資料還沒更新，20:30 會自動更新，之後重新整理這一頁。想早點看的話，現在執行 update.bat 也可以。`);
+    else if (miss.length) out.push(`資料停在 ${md(m.date)}，之後已經有 ${miss.length}${miss.length === ss.length ? " 個以上的" : " 個"}交易日，下面的名單和訊號都過期了。請執行 update.bat。`);
     // 每週最後交易日的名單要在下個交易日開盤前記錄才算數
     for (let i = 0; i + 1 < all.length; i++) {
       const d = all[i], nx = all[i + 1];
       const noRec = i ? now >= at(d, "16:30") : D.track && D.track.latest && D.track.latest.date < d;
-      if (noRec && week(d) !== week(nx) && now < at(nx, "09:00")) out.push(`${md(d)}（該週最後交易日）的換股名單還沒記錄，請在 <b>${md(nx)} 09:00 前</b>${i ? "" : "再"}執行 update.bat，錯過就不會算進實盤追蹤。`);
+      if (noRec && !(soon && i) && week(d) !== week(nx) && now < at(nx, "09:00")) out.push(`${md(d)}（該週最後交易日）的換股名單還沒記錄，請在 <b>${md(nx)} 09:00 前</b>${i ? "" : "再"}執行 update.bat，錯過就不會算進實盤追蹤。`);
     }
     return out;
   }
